@@ -31,7 +31,6 @@ import { populateMediaDragData } from '../../../utils/media-drag.utils';
 export class MediaCardComponent {
   private static readonly LONG_PRESS_DELAY_MS = 1000;
   private static readonly LONG_PRESS_MOVE_TOLERANCE_PX = 12;
-  private static readonly ORIGINAL_PREFETCH_DELAY_MS = 250;
 
   readonly media = input.required<MediaRead>();
   readonly selectable = input(false);
@@ -132,7 +131,6 @@ export class MediaCardComponent {
   private ownedPrimaryPreviewUrl: string | null = null;
   private ownedOriginalUrl: string | null = null;
   private longPressTimer: ReturnType<typeof setTimeout> | null = null;
-  private originalPrefetchTimer: ReturnType<typeof setTimeout> | null = null;
   private pressedPointerId: number | null = null;
   private pressStartX = 0;
   private pressStartY = 0;
@@ -196,7 +194,6 @@ export class MediaCardComponent {
   ngOnDestroy(): void {
     this.previewObserver?.disconnect();
     this.clearLongPress();
-    this.clearOriginalPrefetch();
     this.revokeOwnedPreviewUrls();
   }
 
@@ -286,16 +283,7 @@ export class MediaCardComponent {
 
   onHover(active: boolean): void {
     this.hovered.set(active);
-    this.clearOriginalPrefetch();
     if (!active) {
-      return;
-    }
-
-    if (this.media().media_type === MediaType.IMAGE) {
-      this.originalPrefetchTimer = setTimeout(() => {
-        this.originalPrefetchTimer = null;
-        this.loadOriginal();
-      }, MediaCardComponent.ORIGINAL_PREFETCH_DELAY_MS);
       return;
     }
 
@@ -344,13 +332,6 @@ export class MediaCardComponent {
     );
   }
 
-  private clearOriginalPrefetch(): void {
-    if (this.originalPrefetchTimer != null) {
-      clearTimeout(this.originalPrefetchTimer);
-      this.originalPrefetchTimer = null;
-    }
-  }
-
   private clearLongPress(): void {
     if (this.longPressTimer != null) {
       clearTimeout(this.longPressTimer);
@@ -380,6 +361,9 @@ export class MediaCardComponent {
             this.ownedPrimaryPreviewUrl = url;
           }
           this.previewUrl.set(url);
+          if (this.media().media_type === MediaType.IMAGE) {
+            this.originalUrl.set(url);
+          }
           this.loading.set(false);
         },
         error: () => {
@@ -390,7 +374,7 @@ export class MediaCardComponent {
   }
 
   private loadOriginal(): void {
-    if (!this.visible() || this.hasRequestedOriginal || this.originalUrl()) {
+    if (this.media().media_type === MediaType.IMAGE || !this.visible() || this.hasRequestedOriginal || this.originalUrl()) {
       return;
     }
 
@@ -432,6 +416,12 @@ export class MediaCardComponent {
   private primaryPreviewRequest() {
     const media = this.media();
 
+    // Square thumbnails are already cropped; use the full image so its
+    // composition matches the card's original aspect ratio before hover.
+    if (media.media_type === MediaType.IMAGE) {
+      return this.mediaService.getFileUrl(media.id);
+    }
+
     if (media.media_type === MediaType.VIDEO && media.poster_status === ProcessingStatus.DONE) {
       return this.mediaService.getPosterUrl(media.id);
     }
@@ -449,7 +439,8 @@ export class MediaCardComponent {
 
   private usesOwnedPrimaryPreviewUrl(): boolean {
     const media = this.media();
-    return media.media_type === MediaType.GIF && media.thumbnail_status !== ProcessingStatus.DONE;
+    return media.media_type === MediaType.IMAGE ||
+      (media.media_type === MediaType.GIF && media.thumbnail_status !== ProcessingStatus.DONE);
   }
 
   private safePlay(element: HTMLVideoElement): void {

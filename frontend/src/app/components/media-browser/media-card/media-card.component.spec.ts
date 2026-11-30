@@ -85,12 +85,22 @@ describe('MediaCardComponent', () => {
     fixture.detectChanges();
 
     expect(mediaService.getThumbnailUrl).not.toHaveBeenCalled();
+    expect(mediaService.getFileUrl).not.toHaveBeenCalled();
 
     FakeIntersectionObserver.instances[0].trigger();
     fixture.detectChanges();
 
-    expect(mediaService.getThumbnailUrl).toHaveBeenCalledWith('m1');
-    expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('blob:thumb');
+    expect(mediaService.getFileUrl).toHaveBeenCalledWith('m1');
+    expect(mediaService.getThumbnailUrl).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('blob:file');
+
+    const card = fixture.nativeElement.querySelector('.media-card') as HTMLElement;
+    for (const event of ['mouseenter', 'mouseleave']) {
+      card.dispatchEvent(new Event(event));
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('blob:file');
+    }
+    expect(mediaService.getFileUrl).toHaveBeenCalledTimes(1);
   });
 
   it('uses poster previews for videos', async () => {
@@ -142,11 +152,18 @@ describe('MediaCardComponent', () => {
     FakeIntersectionObserver.instances[0].trigger();
     fixture.detectChanges();
 
+    expect(mediaService.getFileUrl).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('blob:thumb');
+
     const card = fixture.nativeElement.querySelector('.media-card') as HTMLElement;
     card.dispatchEvent(new Event('mouseenter'));
     fixture.detectChanges();
 
     expect(mediaService.getFileUrl).toHaveBeenCalledWith('m1');
+    expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('blob:animated');
+    card.dispatchEvent(new Event('mouseleave'));
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('blob:thumb');
   });
 
   it('loads the original video and renders a muted looping preview on hover', async () => {
@@ -181,6 +198,10 @@ describe('MediaCardComponent', () => {
     expect(video).not.toBeNull();
     expect(video?.muted).toBe(true);
     expect(video?.loop).toBe(true);
+    card.dispatchEvent(new Event('mouseleave'));
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('video')).toBeNull();
+    expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('blob:poster');
   });
 
   it('does not refetch after the card has already loaded once', async () => {
@@ -203,7 +224,7 @@ describe('MediaCardComponent', () => {
     FakeIntersectionObserver.instances[0].trigger();
     fixture.detectChanges();
 
-    expect(mediaService.getThumbnailUrl).toHaveBeenCalledTimes(1);
+    expect(mediaService.getFileUrl).toHaveBeenCalledTimes(1);
   });
 
   it('renders a client preview immediately for optimistic media', async () => {
