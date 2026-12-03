@@ -74,6 +74,7 @@ from backend.app.utils.idempotency import (
 )
 from backend.app.utils.rate_limit import rate_limit
 from backend.app.utils.storage import iter_zip_media
+from backend.app.services.media.download_metadata import build_download_metadata
 from backend.app.services.auth import AuthService
 from backend.app.services.download_links import issue_download_link, resolve_download_link
 from backend.app.storage.io import run_storage_io
@@ -828,12 +829,12 @@ async def empty_trash(user: User = Depends(current_user), db: AsyncSession = Dep
 async def download_media(body: MediaDownloadRequest, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
     query, _, _, _, _, _ = _media_services(db)
     rows = await query.get_downloadable_media(user, body.media_ids)
-    return _zip_response(rows, "media.zip")
+    return _zip_response(rows, "media.zip", await build_download_metadata(db, rows))
 
 
-def _zip_response(rows, filename: str) -> StreamingResponse:
+def _zip_response(rows, filename: str, metadata: dict | None = None) -> StreamingResponse:
     return StreamingResponse(
-        content=iter_zip_media(rows),
+        content=iter_zip_media(rows, metadata=metadata),
         media_type="application/zip",
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"',
@@ -881,7 +882,7 @@ async def download_media_via_link(token: str, db: AsyncSession = Depends(get_db)
         raise AppError(status_code=404, code="download_link_not_found", detail="Download link expired or not found")
     query, _, _, _, _, _ = _media_services(db)
     rows = await query.get_downloadable_media(user, list(link.media_ids))
-    return _zip_response(rows, link.filename)
+    return _zip_response(rows, link.filename, await build_download_metadata(db, rows))
 
 
 @router.post(

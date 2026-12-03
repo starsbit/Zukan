@@ -573,7 +573,8 @@ def test_download_media_contract(api_client, monkeypatch):
         return [{"filepath": "/tmp/a", "filename": "a.webp", "original_filename": "a.webp"}]
 
     monkeypatch.setattr(MediaQueryService, "get_downloadable_media", _fake_downloadables)
-    monkeypatch.setattr("backend.app.routers.media.iter_zip_media", lambda rows: iter([b"zip-", b"bytes"]))
+    monkeypatch.setattr("backend.app.routers.media.iter_zip_media", lambda rows, **kw: iter([b"zip-", b"bytes"]))
+    monkeypatch.setattr("backend.app.routers.media.build_download_metadata", _no_metadata)
 
     response = api_client.post("/api/v1/media/download", json={"media_ids": [str(uuid.uuid4())]})
 
@@ -590,7 +591,8 @@ def test_download_media_accepts_more_than_bulk_limit(api_client, monkeypatch):
         return []
 
     monkeypatch.setattr(MediaQueryService, "get_downloadable_media", _fake_downloadables)
-    monkeypatch.setattr("backend.app.routers.media.iter_zip_media", lambda rows: iter([b"z"]))
+    monkeypatch.setattr("backend.app.routers.media.iter_zip_media", lambda rows, **kw: iter([b"z"]))
+    monkeypatch.setattr("backend.app.routers.media.build_download_metadata", _no_metadata)
 
     ids = [str(uuid.uuid4()) for _ in range(640)]
     response = api_client.post("/api/v1/media/download", json={"media_ids": ids})
@@ -617,7 +619,8 @@ def test_download_link_roundtrip(api_client, monkeypatch):
 
     monkeypatch.setattr(MediaQueryService, "get_downloadable_media", _fake_downloadables)
     monkeypatch.setattr(AuthService, "get_user_by_id", _fake_get_user)
-    monkeypatch.setattr("backend.app.routers.media.iter_zip_media", lambda rows: iter([b"zip-bytes"]))
+    monkeypatch.setattr("backend.app.routers.media.iter_zip_media", lambda rows, **kw: iter([b"zip-bytes"]))
+    monkeypatch.setattr("backend.app.routers.media.build_download_metadata", _no_metadata)
 
     created = api_client.post("/api/v1/media/download-links", json={"media_ids": requested})
     assert created.status_code == 201
@@ -849,3 +852,7 @@ def test_import_media_tagging_result_rejects_invalid_confidence(api_client):
     )
 
     assert response.status_code == 422
+
+
+async def _no_metadata(db, rows):
+    return {}

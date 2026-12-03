@@ -20,6 +20,7 @@ from backend.app.schemas import (
 )
 from backend.app.services.albums import AlbumService
 from backend.app.utils.storage import iter_zip_media
+from backend.app.services.media.download_metadata import build_download_metadata
 
 router = APIRouter(
     prefix="/albums", tags=["albums"], responses=AUTHENTICATED_ERROR_RESPONSES
@@ -185,7 +186,7 @@ async def download_album(
     album, rows = await AlbumService(db).get_album_download_media(album_id, user)
     safe_name = album.name.replace('"', "").replace("/", "-")
     return StreamingResponse(
-        content=iter_zip_media(rows),
+        content=iter_zip_media(rows, metadata=await build_download_metadata(db, rows)),
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{safe_name}.zip"'},
     )

@@ -146,9 +146,14 @@ def test_download_album_contract(api_client, monkeypatch):
         return (SimpleNamespace(name="My Album"), [{"filepath": "/tmp/a", "filename": "a.webp", "original_filename": "a.webp"}])
 
     monkeypatch.setattr(AlbumService, "get_album_download_media", _fake_download)
-    monkeypatch.setattr("backend.app.routers.albums.iter_zip_media", lambda rows: iter([b"zip-bytes"]))
+    monkeypatch.setattr("backend.app.routers.albums.iter_zip_media", lambda rows, **kw: iter([b"zip-bytes"]))
+    monkeypatch.setattr("backend.app.routers.albums.build_download_metadata", _no_metadata)
 
     response = api_client.get(f"/api/v1/albums/{uuid.uuid4()}/download")
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/zip")
+
+
+async def _no_metadata(db, rows):
+    return {}
