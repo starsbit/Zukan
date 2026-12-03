@@ -181,3 +181,29 @@ async def test_media_filters_support_combined_captured_at_constraints(db_session
     stmt = media_filters.apply_captured_at_filters(select(type(march_match)), metadata)
     rows = (await db_session.execute(stmt)).scalars().all()
     assert {row.id for row in rows} == {march_match.id}
+
+
+@pytest.mark.asyncio
+async def test_media_in_nsfw_album_counts_as_nsfw(db_session, make_user, make_media):
+    from backend.app.models.albums import Album, AlbumMedia
+
+    user = await make_user(show_nsfw=False)
+    plain = await make_media()
+    in_nsfw_album = await make_media()
+    in_safe_album = await make_media()
+    nsfw_album = Album(name="lewd", is_nsfw=True)
+    safe_album = Album(name="safe")
+    db_session.add_all([nsfw_album, safe_album])
+    await db_session.flush()
+    db_session.add_all([
+        AlbumMedia(album_id=nsfw_album.id, media_id=in_nsfw_album.id, position=0),
+        AlbumMedia(album_id=safe_album.id, media_id=in_safe_album.id, position=0),
+    ])
+    await db_session.flush()
+    ids = {plain.id, in_nsfw_album.id, in_safe_album.id}
+
+    hidden = media_filters.apply_nsfw_list_filter(select(Media).where(Media.id.in_(ids)), user, NsfwFilter.DEFAULT)
+    assert {m.id for m in (await db_session.execute(hidden)).scalars().all()} == {plain.id, in_safe_album.id}
+
+    only = media_filters.apply_nsfw_list_filter(select(Media).where(Media.id.in_(ids)), user, NsfwFilter.ONLY)
+    assert {m.id for m in (await db_session.execute(only)).scalars().all()} == {in_nsfw_album.id}

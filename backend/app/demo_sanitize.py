@@ -11,7 +11,12 @@ logger = logging.getLogger(__name__)
 UNSAFE_MEDIA_SQL = """DELETE FROM media
 WHERE deleted_at IS NOT NULL
    OR COALESCE(is_nsfw_override, is_nsfw)
-   OR COALESCE(is_sensitive_override, is_sensitive)"""
+   OR COALESCE(is_sensitive_override, is_sensitive)
+   OR id IN (
+       SELECT album_media.media_id FROM album_media
+       JOIN albums ON albums.id = album_media.album_id
+       WHERE albums.is_nsfw
+   )"""
 
 COUNTED_STEPS: tuple[tuple[str, str], ...] = (
     ("media", UNSAFE_MEDIA_SQL),

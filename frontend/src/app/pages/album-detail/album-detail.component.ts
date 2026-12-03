@@ -170,6 +170,7 @@ export class AlbumDetailComponent {
         confirmLabel: 'Save',
         initialName: album.name,
         initialDescription: album.description,
+        initialIsNsfw: album.is_nsfw ?? false,
       },
       maxWidth: '560px',
       width: '100%',
@@ -183,6 +184,7 @@ export class AlbumDetailComponent {
       this.albumStore.update(album.id, {
         name: value.name,
         description: value.description,
+        is_nsfw: value.is_nsfw,
         version: album.version,
       }).pipe(takeUntilDestroyed(this.destroyRef)).subscribe();
     });

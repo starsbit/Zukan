@@ -28,7 +28,7 @@ def _album_payload(album_id: str, owner_id: str, name: str = "Favorites") -> dic
 def test_create_album_contract(api_client, monkeypatch):
     owner_id = str(uuid.uuid4())
 
-    async def _fake_create(self, user, name, description):
+    async def _fake_create(self, user, name, description, is_nsfw=False):
         return _album_payload(str(uuid.uuid4()), owner_id, name)
 
     monkeypatch.setattr(AlbumService, "create_album", _fake_create)

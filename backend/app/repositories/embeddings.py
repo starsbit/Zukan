@@ -36,7 +36,15 @@ ranked AS (
     WHERE candidate.deleted_at IS NULL
       AND (
         :show_nsfw
-        OR COALESCE(candidate.is_nsfw_override, candidate.is_nsfw) IS FALSE
+        OR (
+          COALESCE(candidate.is_nsfw_override, candidate.is_nsfw) IS FALSE
+          AND NOT EXISTS (
+            SELECT 1
+            FROM album_media AS nsfw_am
+            JOIN albums AS nsfw_album ON nsfw_album.id = nsfw_am.album_id
+            WHERE nsfw_am.media_id = candidate.id AND nsfw_album.is_nsfw
+          )
+        )
       )
       AND (
         :show_sensitive

@@ -11,6 +11,13 @@
       <mat-label>Description</mat-label>
       <textarea matInput formControlName="description" rows="4" maxlength="1000"></textarea>
     </mat-form-field>
+
+    <div class="album-form__nsfw">
+      <mat-slide-toggle formControlName="is_nsfw">NSFW album</mat-slide-toggle>
+      <span class="album-form__hint">
+        Everything in this album counts as NSFW. The album and its items are hidden while NSFW content is hidden.
+      </span>
+    </div>
   </form>
 </mat-dialog-content>
 

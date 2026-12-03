@@ -29,7 +29,11 @@
   </div>
 
   <mat-card-content class="album-card__body">
-    <div class="album-card__meta"></div>
+    <div class="album-card__meta">
+      @if (album().is_nsfw) {
+        <span class="album-card__nsfw">NSFW</span>
+      }
+    </div>
 
     <mat-card-title>{{ album().name }}</mat-card-title>
     <p>{{ album().description || 'No description yet.' }}</p>

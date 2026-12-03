@@ -3,6 +3,10 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from backend.app.models.albums import Album, AlbumMedia
 from backend.app.models.media import Media
+from backend.app.utils.media_classification import (
+    effective_nsfw_expr,
+    effective_sensitive_expr,
+)
 
 
 class AlbumRepository:
@@ -83,22 +87,56 @@ class AlbumRepository:
         album_ids: list[uuid.UUID],
         *,
         limit_per_album: int = 4,
+        hide_nsfw: bool = False,
+        hide_sensitive: bool = False,
     ) -> dict[uuid.UUID, list[uuid.UUID]]:
         if not album_ids:
             return {}
 
+        rank = (
+            func.row_number()
+            .over(
+                partition_by=AlbumMedia.album_id,
+                order_by=(AlbumMedia.position.asc(), AlbumMedia.media_id.asc()),
+            )
+            .label("rank")
+        )
+        visible = (
+            select(AlbumMedia.album_id, AlbumMedia.media_id, AlbumMedia.position, rank)
+            .join(Media, Media.id == AlbumMedia.media_id)
+            .where(AlbumMedia.album_id.in_(album_ids), Media.deleted_at.is_(None))
+        )
+        if hide_nsfw:
+            visible = visible.where(effective_nsfw_expr().is_(False))
+        if hide_sensitive:
+            visible = visible.where(effective_sensitive_expr().is_(False))
+        ranked = visible.subquery()
         rows = (
             await self.db.execute(
-                select(AlbumMedia.album_id, AlbumMedia.media_id)
-                .where(AlbumMedia.album_id.in_(album_ids))
-                .order_by(AlbumMedia.album_id.asc(), AlbumMedia.position.asc(), AlbumMedia.media_id.asc())
+                select(ranked.c.album_id, ranked.c.media_id)
+                .where(ranked.c.rank <= limit_per_album)
+                .order_by(ranked.c.album_id, ranked.c.rank)
             )
         ).all()
 
         previews: dict[uuid.UUID, list[uuid.UUID]] = {}
         for album_id, media_id in rows:
-            current = previews.setdefault(album_id, [])
-            if len(current) < limit_per_album:
-                current.append(media_id)
-
+            previews.setdefault(album_id, []).append(media_id)
         return previews
+
+    async def get_visible_media_ids(
+        self,
+        media_ids: list[uuid.UUID],
+        *,
+        hide_nsfw: bool = False,
+        hide_sensitive: bool = False,
+    ) -> set[uuid.UUID]:
+        if not media_ids:
+            return set()
+
+        stmt = select(Media.id).where(Media.id.in_(media_ids), Media.deleted_at.is_(None))
+        if hide_nsfw:
+            stmt = stmt.where(effective_nsfw_expr().is_(False))
+        if hide_sensitive:
+            stmt = stmt.where(effective_sensitive_expr().is_(False))
+        return set((await self.db.execute(stmt)).scalars().all())

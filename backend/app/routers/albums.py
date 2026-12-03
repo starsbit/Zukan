@@ -40,7 +40,7 @@ async def create_album(
     user: User = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    return await AlbumService(db).create_album(user, body.name, body.description)
+    return await AlbumService(db).create_album(user, body.name, body.description, body.is_nsfw)
 
 
 @router.get(
