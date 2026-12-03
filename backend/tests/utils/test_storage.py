@@ -218,6 +218,34 @@ def test_zip_media_handles_duplicates_and_missing_files(tmp_path):
     assert names == ["dup.jpg", "dup_1.jpg"]
 
 
+def test_iter_zip_media_streams_large_files_in_chunks(tmp_path):
+    from backend.app.utils.storage import iter_zip_media
+
+    payloads = {}
+    rows = []
+    for i in range(3):
+        data = bytes([i]) * (300 * 1024 + i)
+        path = tmp_path / f"f{i}.png"
+        path.write_bytes(data)
+        payloads[f"f{i}.png"] = data
+        rows.append(SimpleNamespace(filepath=str(path), filename=f"f{i}.png"))
+
+    chunks = list(iter_zip_media(rows, chunk_size=64 * 1024))
+
+    assert len(chunks) > 3
+    assert max(len(c) for c in chunks) < 200 * 1024
+    with ZipFile(io.BytesIO(b"".join(chunks))) as zf:
+        assert zf.testzip() is None
+        assert {n: zf.read(n) for n in zf.namelist()} == payloads
+
+
+def test_iter_zip_media_empty_selection_is_valid_zip():
+    from backend.app.utils.storage import iter_zip_media
+
+    with ZipFile(io.BytesIO(b"".join(iter_zip_media([])))) as zf:
+        assert zf.namelist() == []
+
+
 def test_ffmpeg_available_returns_bool():
     assert isinstance(ffmpeg_available(), bool)
 

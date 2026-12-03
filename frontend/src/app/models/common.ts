@@ -38,3 +38,8 @@ export interface BulkResult {
 export interface MediaIdsRequest {
   media_ids: string[];
 }
+
+export interface DownloadLinkResponse {
+  url: string;
+  expires_at: string;
+}

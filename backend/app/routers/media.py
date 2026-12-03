@@ -32,6 +32,8 @@ from backend.app.schemas import (
     CharacterSuggestion,
     MediaEntityBatchUpdate,
     MediaIdsRequest,
+    MediaDownloadRequest,
+    DownloadLinkResponse,
     MediaBatchUpdate,
     MediaCursorPage,
     SimilarMediaPage,
@@ -71,7 +73,9 @@ from backend.app.utils.idempotency import (
     idempotency_store,
 )
 from backend.app.utils.rate_limit import rate_limit
-from backend.app.utils.storage import zip_media, stream_archive
+from backend.app.utils.storage import iter_zip_media
+from backend.app.services.auth import AuthService
+from backend.app.services.download_links import issue_download_link, resolve_download_link
 from backend.app.storage.io import run_storage_io
 from backend.app.storage.filesystem import StorageUnavailable
 
@@ -821,15 +825,63 @@ async def empty_trash(user: User = Depends(current_user), db: AsyncSession = Dep
         **error_responses(404),
     },
 )
-async def download_media(body: MediaIdsRequest, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+async def download_media(body: MediaDownloadRequest, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
     query, _, _, _, _, _ = _media_services(db)
     rows = await query.get_downloadable_media(user, body.media_ids)
-    buf = await run_storage_io(zip_media, rows)
+    return _zip_response(rows, "media.zip")
+
+
+def _zip_response(rows, filename: str) -> StreamingResponse:
     return StreamingResponse(
-        content=stream_archive(buf),
+        content=iter_zip_media(rows),
         media_type="application/zip",
-        headers={"Content-Disposition": "attachment; filename=media.zip"},
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
+            "X-Accel-Buffering": "no",
+        },
     )
+
+
+@router.post(
+    "/download-links",
+    response_model=DownloadLinkResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create Download Link",
+    description=(
+        "Create a short-lived, unguessable URL that streams a ZIP archive of the requested "
+        "media without an Authorization header, so browsers can download large selections natively."
+    ),
+    responses=error_responses(404),
+)
+async def create_download_link(body: MediaDownloadRequest, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
+    query, _, _, _, _, _ = _media_services(db)
+    await query.get_downloadable_media(user, body.media_ids)
+    token, expires_at = issue_download_link(user.id, body.media_ids)
+    return DownloadLinkResponse(url=f"/api/v1/media/download-links/{token}", expires_at=expires_at)
+
+
+@router.get(
+    "/download-links/{token}",
+    summary="Download Media via Link",
+    description="Stream the ZIP archive behind a download link created by `POST /media/download-links`.",
+    response_class=StreamingResponse,
+    responses={
+        200: {
+            "content": {"application/zip": {"schema": {"type": "string", "format": "binary"}}},
+            "description": "ZIP archive of the requested media.",
+        },
+        **error_responses(404),
+    },
+)
+async def download_media_via_link(token: str, db: AsyncSession = Depends(get_db)):
+    link = resolve_download_link(token)
+    user = await AuthService(db).get_user_by_id(link.user_id) if link else None
+    if link is None or user is None:
+        raise AppError(status_code=404, code="download_link_not_found", detail="Download link expired or not found")
+    query, _, _, _, _, _ = _media_services(db)
+    rows = await query.get_downloadable_media(user, list(link.media_ids))
+    return _zip_response(rows, link.filename)
 
 
 @router.post(

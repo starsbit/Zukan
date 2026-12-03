@@ -291,6 +291,18 @@ describe('MediaService', () => {
     });
   });
 
+  describe('createDownloadUrl()', () => {
+    it('requests a download link and resolves it to a browser URL', () => {
+      let url: string | undefined;
+      service.createDownloadUrl(['m1', 'm2']).subscribe(res => (url = res));
+      const req = http.expectOne('/api/v1/media/download-links');
+      expect(req.request.method).toBe('POST');
+      expect(req.request.body).toEqual({ media_ids: ['m1', 'm2'] });
+      req.flush({ url: '/api/v1/media/download-links/tok', expires_at: '2026-01-01T00:00:00Z' });
+      expect(url).toBe('/api/v1/media/download-links/tok');
+    });
+  });
+
   describe('getAvatarUrl()', () => {
     it('keeps the avatar URL out of the thumbnail cache and reuses it', () => {
       const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:http://localhost/avatar');

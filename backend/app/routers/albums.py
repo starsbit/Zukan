@@ -1,4 +1,3 @@
-from backend.app.storage.io import run_storage_io
 import uuid
 from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Query, status
@@ -20,7 +19,7 @@ from backend.app.schemas import (
     error_responses,
 )
 from backend.app.services.albums import AlbumService
-from backend.app.utils.storage import zip_media, stream_archive
+from backend.app.utils.storage import iter_zip_media
 
 router = APIRouter(
     prefix="/albums", tags=["albums"], responses=AUTHENTICATED_ERROR_RESPONSES
@@ -184,10 +183,9 @@ async def download_album(
     db: AsyncSession = Depends(get_db),
 ):
     album, rows = await AlbumService(db).get_album_download_media(album_id, user)
-    buf = await run_storage_io(zip_media, rows)
     safe_name = album.name.replace('"', "").replace("/", "-")
     return StreamingResponse(
-        content=stream_archive(buf),
+        content=iter_zip_media(rows),
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{safe_name}.zip"'},
     )
