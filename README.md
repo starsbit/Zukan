@@ -207,7 +207,6 @@ The tagger is selected in **Owner preferences**. Switching applies to new upload
 
 Everything else is configured through the **Admin → App Config** panel after login, including:
 
-- AniList OAuth credentials and redirect URI
 - Tagger confidence thresholds
 - OCR on/off and language settings
 - Access and refresh token expiry
@@ -217,6 +216,8 @@ Everything else is configured through the **Admin → App Config** panel after l
 ---
 
 ## Development
+
+For module boundaries, runtime data flow, and the multi-phase upgrade strategy, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ### Prerequisites
 

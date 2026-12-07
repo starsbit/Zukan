@@ -69,8 +69,7 @@ class MediaLifecycleService:
         logger.info("Emptied trash user_id=%s purged=%s", user.id, len(trashed_media))
 
     async def batch_delete_media(self, payload: MediaIdsRequest, user: User) -> BulkResult:
-        processed, skipped = await self._batch_update_deleted_state(payload.media_ids, True, user)
-        return BulkResult(processed=processed, skipped=skipped)
+        return await self.bulk_delete_media(payload.media_ids, user)
 
     async def bulk_delete_media(self, media_ids: list[uuid.UUID], user: User) -> BulkResult:
         processed, skipped = await self._batch_update_deleted_state(media_ids, True, user)
@@ -102,21 +101,7 @@ class MediaLifecycleService:
     async def batch_purge_media(
         self, payload: MediaIdsRequest, user: User
     ) -> BulkResult:
-        rows = await self._query.get_media_by_ids(payload.media_ids)
-        found_ids = {row.id for row in rows}
-        skipped = len(payload.media_ids) - len(found_ids)
-        processed = 0
-        for media in rows:
-            await self.purge_media_record(media)
-            processed += 1
-        await self._db.commit()
-        logger.info(
-            "Batch purged media user_id=%s processed=%s skipped=%s",
-            user.id,
-            processed,
-            skipped,
-        )
-        return BulkResult(processed=processed, skipped=skipped)
+        return await self.bulk_purge_media(payload.media_ids, user)
 
     async def _batch_update_deleted_state(
         self, media_ids: list[uuid.UUID], deleted: bool, user: User

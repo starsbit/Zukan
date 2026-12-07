@@ -9,6 +9,7 @@ from backend.app.models.auth import User
 from backend.app.models.media import Media
 from backend.app.models.tags import MediaTag, Tag
 from backend.app.schemas import MetadataListScope
+from backend.app.utils.pagination import apply_cursor_where_expr
 from backend.app.utils.search import (
     normalize_metadata_search,
     normalized_token_sequence_like_patterns,
@@ -88,8 +89,6 @@ class TagRepository:
             else:
                 conditions.append(Tag.name.ilike(f"%{query}%"))
             stmt = stmt.where(or_(*conditions))
-        if scope == MetadataListScope.OWNER:
-            stmt = stmt.where()
         return stmt
 
     async def count_accessible(
@@ -100,11 +99,55 @@ class TagRepository:
         query: str | None,
         scope: MetadataListScope = MetadataListScope.ACCESSIBLE,
     ) -> int:
-        return len(
-            await self.list_accessible(
-                user=user, category=category, query=query, scope=scope
-            )
+        base_stmt = self._base_accessible_tag_stmt(
+            user, category=category, query=query, scope=scope
         )
+        return (
+            await self.db.execute(select(func.count()).select_from(base_stmt.subquery()))
+        ).scalar_one()
+
+    async def list_accessible_page(
+        self,
+        user: User,
+        *,
+        category: int | None,
+        query: str | None,
+        scope: MetadataListScope = MetadataListScope.ACCESSIBLE,
+        sort_by: str = "media_count",
+        sort_order: str = "desc",
+        after_val: str | int | None = None,
+        after_id: int | None = None,
+        limit: int = 100,
+    ) -> list[TagListRow]:
+        subq = self._base_accessible_tag_stmt(
+            user, category=category, query=query, scope=scope
+        ).subquery()
+        stmt = select(subq.c.id, subq.c.name, subq.c.category, subq.c.media_count)
+        sort_expr = subq.c.name if sort_by == "name" else subq.c.media_count
+        if after_val is not None and after_id is not None:
+            stmt = apply_cursor_where_expr(
+                stmt,
+                sort_expr=sort_expr,
+                id_expr=subq.c.id,
+                sort_order=sort_order,
+                cursor_val=after_val,
+                cursor_id=after_id,
+            )
+        order_exprs = (
+            (sort_expr.asc(), subq.c.id.asc())
+            if sort_order == "asc"
+            else (sort_expr.desc(), subq.c.id.desc())
+        )
+        rows = (await self.db.execute(stmt.order_by(*order_exprs).limit(limit))).all()
+        return [
+            TagListRow(
+                id=row.id,
+                name=row.name,
+                category=row.category,
+                media_count=row.media_count,
+            )
+            for row in rows
+        ]
 
     async def list_accessible(
         self,

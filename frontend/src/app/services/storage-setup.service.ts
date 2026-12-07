@@ -1,22 +1,20 @@
 import { DestroyRef, Injectable, effect, inject } from '@angular/core';
-import { HttpClient } from '@angular/common/http';
 import { MatDialog, MatDialogRef } from '@angular/material/dialog';
 import { NavigationEnd, Router } from '@angular/router';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { filter, map } from 'rxjs';
 import { DemoModeService } from './demo-mode.service';
 import { UserStore } from './user.store';
-import { API_BASE_URL } from './web/api.config';
+import { StorageClientService } from './web/storage-client.service';
 import { StorageSetupDialogComponent } from '../components/admin/storage-setup-dialog.component';
 
 @Injectable({ providedIn: 'root' })
 export class StorageSetupService {
   private readonly users = inject(UserStore);
-  private readonly http = inject(HttpClient);
+  private readonly storageClient = inject(StorageClientService);
   private readonly dialog = inject(MatDialog);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
-  private readonly base = inject(API_BASE_URL);
   private readonly demo = inject(DemoModeService);
   private readonly url = toSignal(
     this.router.events.pipe(
@@ -46,10 +44,8 @@ export class StorageSetupService {
       this.dialogRef = null;
       const generation = ++this.requestGeneration;
       this.checkedUser = user.id;
-      this.http
-        .get<{ root: string; folder_configured: boolean; migration: { state: string } | null }>(
-          `${this.base}/api/v1/admin/storage`,
-        )
+      this.storageClient
+        .getStatus()
         .pipe(takeUntilDestroyed(this.destroyRef))
         .subscribe({
           next: (status) => {

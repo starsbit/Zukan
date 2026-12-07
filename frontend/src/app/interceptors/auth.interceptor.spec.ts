@@ -144,11 +144,13 @@ describe('authInterceptor', () => {
     expect(navigateSpy).not.toHaveBeenCalled();
   });
 
-  it('concurrent 401s only trigger one refresh', () => {
+  it('concurrent 401s only trigger one refresh and all retry with the new token', () => {
     authStore.setTokens({ access_token: 'expired', refresh_token: 'rt', token_type: 'bearer' }, false);
+    const meResults: unknown[] = [];
+    const tagResults: unknown[] = [];
 
-    http.get('/api/v1/me').subscribe();
-    http.get('/api/v1/tags').subscribe();
+    http.get('/api/v1/me').subscribe(res => meResults.push(res));
+    http.get('/api/v1/tags').subscribe(res => tagResults.push(res));
 
     const [req1, req2] = httpMock.match(r => r.url === '/api/v1/me' || r.url === '/api/v1/tags');
     req1.flush({}, { status: 401, statusText: 'Unauthorized' });
@@ -158,8 +160,50 @@ describe('authInterceptor', () => {
     expect(refreshReqs.length).toBe(1);
     refreshReqs[0].flush(mockTokens);
 
-    httpMock.expectOne('/api/v1/me').flush({});
-    httpMock.expectOne('/api/v1/tags').flush([]);
+    const retryMe = httpMock.expectOne('/api/v1/me');
+    const retryTags = httpMock.expectOne('/api/v1/tags');
+    expect(retryMe.request.headers.get('Authorization')).toBe('Bearer new-at');
+    expect(retryTags.request.headers.get('Authorization')).toBe('Bearer new-at');
+    retryMe.flush({ id: 'u1' });
+    retryTags.flush(['cat']);
+
+    expect(meResults).toEqual([{ id: 'u1' }]);
+    expect(tagResults).toEqual([['cat']]);
+  });
+
+  it('concurrent 401s all fail cleanly without hanging when refresh fails', () => {
+    window.history.pushState(null, '', '/gallery');
+    authStore.setTokens({ access_token: 'expired', refresh_token: 'bad-rt', token_type: 'bearer' }, false);
+    const navigateSpy = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+
+    const errors: unknown[] = [];
+    http.get('/api/v1/me').subscribe({ error: err => errors.push(['me', err.status]) });
+    http.get('/api/v1/tags').subscribe({ error: err => errors.push(['tags', err.status]) });
+    http.get('/api/v1/albums').subscribe({ error: err => errors.push(['albums', err.status]) });
+
+    const [req1, req2, req3] = httpMock.match(
+      r => r.url === '/api/v1/me' || r.url === '/api/v1/tags' || r.url === '/api/v1/albums',
+    );
+    req1.flush({}, { status: 401, statusText: 'Unauthorized' });
+    req2.flush({}, { status: 401, statusText: 'Unauthorized' });
+    req3.flush({}, { status: 401, statusText: 'Unauthorized' });
+
+    const refreshReqs = httpMock.match('/api/v1/auth/refresh');
+    expect(refreshReqs.length).toBe(1);
+    refreshReqs[0].flush({ code: 'invalid_token' }, { status: 401, statusText: 'Unauthorized' });
+
+    expect(authStore.isRefreshing).toBe(false);
+    expect(authStore.getAccessToken()).toBeNull();
+    expect(navigateSpy).toHaveBeenCalledTimes(1);
+    expect(navigateSpy).toHaveBeenCalledWith(['/login'], { queryParams: { returnUrl: '/gallery' } });
+    expect(errors).toHaveLength(3);
+    expect(errors).toEqual(
+      expect.arrayContaining([
+        ['me', 401],
+        ['tags', 401],
+        ['albums', 401],
+      ]),
+    );
   });
 
   it('non-401 errors pass through without refresh attempt', () => {
@@ -171,5 +215,23 @@ describe('authInterceptor', () => {
 
     expect(caughtStatus).toBe(403);
     httpMock.expectNone('/api/v1/auth/refresh');
+  });
+
+  it('keeps new tokens and does not redirect when refresh succeeds and retried request returns 500', () => {
+    window.history.pushState(null, '', '/gallery');
+    authStore.setTokens({ access_token: 'expired-at', refresh_token: 'valid-rt', token_type: 'bearer' }, false);
+    const navigateSpy = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+    let caughtStatus = 0;
+
+    http.get('/api/v1/me').subscribe({ error: err => (caughtStatus = err.status) });
+    httpMock.expectOne('/api/v1/me').flush({}, { status: 401, statusText: 'Unauthorized' });
+    httpMock.expectOne('/api/v1/auth/refresh').flush(mockTokens);
+    httpMock.expectOne('/api/v1/me').flush({}, { status: 500, statusText: 'Internal Server Error' });
+
+    expect(caughtStatus).toBe(500);
+    expect(authStore.isRefreshing).toBe(false);
+    expect(authStore.getAccessToken()).toBe('new-at');
+    expect(authStore.getRefreshToken()).toBe('new-rt');
+    expect(navigateSpy).not.toHaveBeenCalled();
   });
 });

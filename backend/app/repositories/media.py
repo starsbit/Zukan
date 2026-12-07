@@ -52,11 +52,6 @@ class MediaRepository:
     async def get_by_ids(self, media_ids: list[uuid.UUID]) -> list[Media]:
         return (await self.db.execute(select(Media).where(Media.id.in_(media_ids)))).scalars().all()
 
-    def accessible_to_user_clause(self, user):
-        from sqlalchemy import true
-
-        return true()
-
     async def get_accessible_active_ids(
         self, user: User, media_ids: list[uuid.UUID]
     ) -> set[uuid.UUID]:
@@ -93,12 +88,6 @@ class MediaRepository:
             .scalars()
             .all()
         )
-
-    async def find_by_phash(self, phash: str, *, exclude_id: uuid.UUID | None = None) -> list[Media]:
-        stmt = select(Media).where(Media.phash == phash, Media.deleted_at.is_(None))
-        if exclude_id is not None:
-            stmt = stmt.where(Media.id != exclude_id)
-        return (await self.db.execute(stmt)).scalars().all()
 
     async def count_active(self) -> int:
         return (await self.db.execute(select(func.count(Media.id)).where(Media.deleted_at.is_(None)))).scalar_one()

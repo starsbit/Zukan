@@ -13,6 +13,7 @@ from backend.app.models.relations import (
 )
 from backend.app.schemas import MetadataListScope
 from backend.app.utils.media_common import normalize_manual_entity_names
+from backend.app.utils.pagination import apply_cursor_where_expr
 from backend.app.utils.search import (
     normalize_metadata_search,
     normalized_token_sequence_like_patterns,
@@ -372,8 +373,6 @@ class MediaEntityRepository:
             )
             .limit(limit)
         )
-        if scope == MetadataListScope.OWNER:
-            stmt = stmt.where()
         rows = (await self.db.execute(stmt)).all()
         return [{"name": row.name, "media_count": row.media_count} for row in rows]
 
@@ -444,6 +443,48 @@ class MediaEntityRepository:
     ):
         stmt = self._entity_name_count_stmt(user=user, entity_type=entity_type, query=query, scope=scope)
         return (await self.db.execute(stmt)).all()
+
+    async def list_entity_names_page(
+        self,
+        *,
+        user: User,
+        entity_type: MediaEntityType,
+        query: str | None,
+        scope: MetadataListScope = MetadataListScope.ACCESSIBLE,
+        sort_by: str = "media_count",
+        sort_order: str = "desc",
+        after_val: str | int | None = None,
+        after_name: str | None = None,
+        limit: int = 100,
+    ):
+        subq = self._entity_name_count_stmt(
+            user=user, entity_type=entity_type, query=query, scope=scope
+        ).subquery()
+        stmt = select(subq.c.id, subq.c.name, subq.c.media_count)
+        sort_expr = subq.c.name if sort_by == "name" else subq.c.media_count
+        if after_val is not None and after_name is not None:
+            if sort_by == "name":
+                stmt = stmt.where(
+                    subq.c.name > after_val
+                    if sort_order == "asc"
+                    else subq.c.name < after_val
+                )
+            else:
+                stmt = apply_cursor_where_expr(
+                    stmt,
+                    sort_expr=sort_expr,
+                    id_expr=subq.c.name,
+                    sort_order=sort_order,
+                    cursor_val=after_val,
+                    cursor_id=after_name,
+                )
+        if sort_by == "name":
+            order_exprs = (subq.c.name.asc(),) if sort_order == "asc" else (subq.c.name.desc(),)
+        elif sort_order == "asc":
+            order_exprs = (sort_expr.asc(), subq.c.name.asc())
+        else:
+            order_exprs = (sort_expr.desc(), subq.c.name.desc())
+        return (await self.db.execute(stmt.order_by(*order_exprs).limit(limit))).all()
 
 
 class OwnedEntityRepository:

@@ -66,6 +66,8 @@ describe('MediaCardComponent', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it('waits for viewport entry before fetching the preview', async () => {
@@ -661,5 +663,119 @@ describe('MediaCardComponent', () => {
 
     expect(toggled).toBeNull();
     expect(favorited).toBeNull();
+  });
+
+  it('uses getCachedFileUrl for image previews and does not revoke cache-owned URLs on destroy', async () => {
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const mediaService = {
+      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
+      getPosterUrl: vi.fn(() => of('blob:poster')),
+      getCachedFileUrl: vi.fn(() => of('blob:cached-file')),
+      getFileUrl: vi.fn(() => of('blob:uncached-file')),
+    };
+
+    await TestBed.configureTestingModule({
+      imports: [MediaCardComponent],
+      providers: [{ provide: MediaService, useValue: mediaService }],
+    }).compileComponents();
+
+    const fixture = TestBed.createComponent(MediaCardComponent);
+    fixture.componentRef.setInput('media', makeMedia());
+    fixture.detectChanges();
+
+    FakeIntersectionObserver.instances[0].trigger();
+    fixture.detectChanges();
+
+    expect(mediaService.getCachedFileUrl).toHaveBeenCalledWith('m1');
+    expect(mediaService.getFileUrl).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('blob:cached-file');
+
+    fixture.destroy();
+    expect(revokeSpy).not.toHaveBeenCalledWith('blob:cached-file');
+  });
+
+  it('pins cached file URL on load and releases it on media change and destroy', async () => {
+    const mediaService = {
+      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
+      getPosterUrl: vi.fn(() => of('blob:poster')),
+      getCachedFileUrl: vi.fn((id: string) => of(`blob:cached-${id}`)),
+      getFileUrl: vi.fn(() => of('blob:uncached')),
+      retainCachedFileUrl: vi.fn(),
+      releaseCachedFileUrl: vi.fn(),
+      invalidateCachedFileUrl: vi.fn(),
+    };
+
+    await TestBed.configureTestingModule({
+      imports: [MediaCardComponent],
+      providers: [{ provide: MediaService, useValue: mediaService }],
+    }).compileComponents();
+
+    const fixture = TestBed.createComponent(MediaCardComponent);
+    fixture.componentRef.setInput('media', makeMedia({ id: 'm1' }));
+    fixture.detectChanges();
+
+    FakeIntersectionObserver.instances[0].trigger();
+    fixture.detectChanges();
+
+    expect(mediaService.retainCachedFileUrl).toHaveBeenCalledWith('blob:cached-m1');
+    expect(mediaService.releaseCachedFileUrl).not.toHaveBeenCalled();
+
+    fixture.componentRef.setInput('media', makeMedia({ id: 'm2' }));
+    fixture.detectChanges();
+
+    expect(mediaService.releaseCachedFileUrl).toHaveBeenCalledTimes(1);
+    expect(mediaService.releaseCachedFileUrl).toHaveBeenCalledWith('blob:cached-m1');
+    expect(mediaService.retainCachedFileUrl).toHaveBeenCalledWith('blob:cached-m2');
+
+    fixture.destroy();
+    expect(mediaService.releaseCachedFileUrl).toHaveBeenCalledTimes(2);
+    expect(mediaService.releaseCachedFileUrl).toHaveBeenLastCalledWith('blob:cached-m2');
+  });
+
+  it('invalidates and retries once when a cached file URL errors on img load', async () => {
+    const mediaService = {
+      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
+      getPosterUrl: vi.fn(() => of('blob:poster')),
+      getCachedFileUrl: vi
+        .fn()
+        .mockReturnValueOnce(of('blob:cached-stale'))
+        .mockReturnValueOnce(of('blob:cached-fresh')),
+      getFileUrl: vi.fn(() => of('blob:uncached')),
+      retainCachedFileUrl: vi.fn(),
+      releaseCachedFileUrl: vi.fn(),
+      invalidateCachedFileUrl: vi.fn(),
+    };
+
+    await TestBed.configureTestingModule({
+      imports: [MediaCardComponent],
+      providers: [{ provide: MediaService, useValue: mediaService }],
+    }).compileComponents();
+
+    const fixture = TestBed.createComponent(MediaCardComponent);
+    fixture.componentRef.setInput('media', makeMedia({ id: 'm1' }));
+    fixture.detectChanges();
+
+    FakeIntersectionObserver.instances[0].trigger();
+    fixture.detectChanges();
+
+    const img = fixture.nativeElement.querySelector('img') as HTMLImageElement;
+    expect(img.getAttribute('src')).toBe('blob:cached-stale');
+
+    img.dispatchEvent(new Event('error'));
+    fixture.detectChanges();
+
+    expect(mediaService.invalidateCachedFileUrl).toHaveBeenCalledTimes(1);
+    expect(mediaService.invalidateCachedFileUrl).toHaveBeenCalledWith('m1');
+    expect(mediaService.releaseCachedFileUrl).toHaveBeenCalledWith('blob:cached-stale');
+    expect(mediaService.getCachedFileUrl).toHaveBeenCalledTimes(2);
+    expect(mediaService.retainCachedFileUrl).toHaveBeenCalledWith('blob:cached-fresh');
+    expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('blob:cached-fresh');
+
+    // A second error for the same media.id must not loop indefinitely.
+    (fixture.nativeElement.querySelector('img') as HTMLImageElement).dispatchEvent(new Event('error'));
+    fixture.detectChanges();
+
+    expect(mediaService.invalidateCachedFileUrl).toHaveBeenCalledTimes(1);
+    expect(mediaService.getCachedFileUrl).toHaveBeenCalledTimes(2);
   });
 });

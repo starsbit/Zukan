@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, effect, inject } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject } from '@angular/core';
 import { RouterOutlet } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { MediaBrowserComponent } from '../../components/media-browser/media-browser.component';
@@ -14,6 +14,7 @@ import { buildTodayStoriesParams } from '../../utils/today-stories.utils';
   imports: [LayoutComponent, MediaBrowserComponent, RouterOutlet],
   templateUrl: './gallery.component.html',
   styleUrl: './gallery.component.scss',
+  changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class GalleryComponent {
   private readonly destroyRef = inject(DestroyRef);

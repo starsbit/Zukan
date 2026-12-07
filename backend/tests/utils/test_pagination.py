@@ -23,6 +23,11 @@ def test_encode_decode_cursor_datetime_and_int():
 def test_decode_cursor_invalid_returns_none():
     assert decode_cursor_typed("bad", "datetime") is None
     assert decode_cursor("bad", "file_size") is None
+    non_str_cursor = encode_cursor(123, uuid.uuid4())
+    assert decode_cursor_typed(non_str_cursor, "str") is None
+    item_id = uuid.uuid4()
+    valid_str_cursor = encode_cursor("abc.webp", item_id)
+    assert decode_cursor_typed(valid_str_cursor, "str") == ("abc.webp", item_id)
 
 
 def test_apply_cursor_where_expr_builds_filterable_stmt():

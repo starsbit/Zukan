@@ -2,8 +2,8 @@ import { HttpErrorResponse, HttpInterceptorFn, HttpRequest, HttpHandlerFn, HttpE
 import { inject } from '@angular/core';
 import { Router } from '@angular/router';
 import { Observable, throwError, EMPTY } from 'rxjs';
-import { catchError, filter, switchMap, take } from 'rxjs/operators';
-import { AuthStore } from '../services/web/auth.store';
+import { catchError, filter, finalize, switchMap, take } from 'rxjs/operators';
+import { AuthStore, RefreshResult } from '../services/web/auth.store';
 import { AuthClientService } from '../services/web/auth-client.service';
 
 const AUTH_PATH = '/api/v1/auth/';
@@ -28,9 +28,14 @@ function handleTokenRefresh(
 ): Observable<HttpEvent<unknown>> {
   if (authStore.isRefreshing) {
     return authStore.refreshResult$.pipe(
-      filter((token): token is string => token !== null),
+      filter((result): result is RefreshResult => result !== null),
       take(1),
-      switchMap(token => next(withBearer(req, token))),
+      switchMap(result => {
+        if ('error' in result) {
+          return throwError(() => result.error);
+        }
+        return next(withBearer(req, result.token));
+      }),
     );
   }
 
@@ -45,17 +50,24 @@ function handleTokenRefresh(
   authStore.refreshResult$.next(null);
 
   return authClient.refresh({ refresh_token: refreshToken }).pipe(
-    switchMap(tokens => {
-      authStore.isRefreshing = false;
-      authStore.setTokens(tokens, authStore.isPersisted());
-      authStore.refreshResult$.next(tokens.access_token);
-      return next(withBearer(req, tokens.access_token));
-    }),
     catchError(err => {
       authStore.isRefreshing = false;
       authStore.clear();
       redirectToLogin(router);
+      authStore.refreshResult$.next({ error: err });
       return throwError(() => err);
+    }),
+    switchMap(tokens => {
+      authStore.isRefreshing = false;
+      authStore.setTokens(tokens, authStore.isPersisted());
+      authStore.refreshResult$.next({ token: tokens.access_token });
+      return next(withBearer(req, tokens.access_token));
+    }),
+    finalize(() => {
+      if (authStore.isRefreshing) {
+        authStore.isRefreshing = false;
+        authStore.refreshResult$.next({ error: new Error('Token refresh cancelled') });
+      }
     }),
   );
 }

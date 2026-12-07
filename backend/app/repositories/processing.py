@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from sqlalchemy import func, or_, select, true
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from backend.app.config import settings
 from sqlalchemy.orm import selectinload
@@ -38,7 +38,6 @@ class ImportBatchRepository:
             (
                 await self.db.execute(
                     select(ImportBatch)
-                    .where()
                     .order_by(ImportBatch.created_at.desc())
                     .offset(offset)
                     .limit(limit)
@@ -50,7 +49,7 @@ class ImportBatchRepository:
 
     async def count_for_user(self) -> int:
         return (
-            await self.db.execute(select(func.count()).select_from(ImportBatch).where())
+            await self.db.execute(select(func.count()).select_from(ImportBatch))
         ).scalar_one()
 
     async def list_by_status(self, status: BatchStatus) -> list[ImportBatch]:
@@ -140,7 +139,6 @@ class ImportBatchItemRepository:
         stmt = (
             select(ImportBatchItem)
             .join(ImportBatch, ImportBatch.id == ImportBatchItem.batch_id)
-            .join(User, true())
             .join(Media, Media.id == ImportBatchItem.media_id)
             .options(
                 selectinload(ImportBatchItem.media).selectinload(Media.entities),
@@ -171,7 +169,6 @@ class ImportBatchItemRepository:
         stmt = (
             select(ImportBatchItem)
             .join(ImportBatch, ImportBatch.id == ImportBatchItem.batch_id)
-            .join(User, true())
             .join(Media, Media.id == ImportBatchItem.media_id)
             .options(
                 selectinload(ImportBatchItem.media).selectinload(Media.entities),
@@ -222,7 +219,6 @@ class ImportBatchItemRepository:
                 func.count(ImportBatchItem.id).label("unresolved_count"),
             )
             .join(ImportBatchItem, ImportBatch.id == ImportBatchItem.batch_id)
-            .join(User, true())
             .join(Media, Media.id == ImportBatchItem.media_id)
             .where(
                 ImportBatch.type == BatchType.upload,
@@ -257,7 +253,9 @@ def _media_has_named_entity(entity_type: MediaEntityType):
 def _user_classification_filters():
     if settings.demo_mode:
         return (effective_nsfw_expr().is_(False), effective_sensitive_expr().is_(False))
+    show_nsfw_subq = select(User.show_nsfw).limit(1).scalar_subquery()
+    show_sensitive_subq = select(User.show_sensitive).limit(1).scalar_subquery()
     return (
-        or_(User.show_nsfw.is_(True), effective_nsfw_expr().is_(False)),
-        or_(User.show_sensitive.is_(True), effective_sensitive_expr().is_(False)),
+        or_(show_nsfw_subq.is_(True), effective_nsfw_expr().is_(False)),
+        or_(show_sensitive_subq.is_(True), effective_sensitive_expr().is_(False)),
     )

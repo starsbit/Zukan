@@ -1,10 +1,10 @@
-import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { DecimalPipe } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { MatButtonModule } from '@angular/material/button';
 import { MatIconModule } from '@angular/material/icon';
 import { MatProgressBarModule } from '@angular/material/progress-bar';
-import { interval, startWith, switchMap } from 'rxjs';
+import { filter, interval, startWith, switchMap } from 'rxjs';
 import { LayoutComponent } from '../../components/layout/layout/layout.component';
 import { StoragePanelComponent } from '../../components/admin/storage-panel.component';
 import { AdminClientService } from '../../services/web/admin-client.service';
@@ -31,6 +31,7 @@ interface StatTile {
   ],
   templateUrl: './admin-dashboard-page.component.html',
   styleUrl: './admin-dashboard-page.component.scss',
+  changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class AdminDashboardPageComponent {
   private readonly client = inject(AdminClientService);
@@ -68,6 +69,7 @@ export class AdminDashboardPageComponent {
     interval(5000)
       .pipe(
         startWith(0),
+        filter((tick) => tick === 0 || typeof document === 'undefined' || !document.hidden),
         takeUntilDestroyed(this.destroy),
         switchMap(() => this.client.getStats()),
       )
@@ -76,7 +78,10 @@ export class AdminDashboardPageComponent {
         error: (e) => this.error.set(extractApiError(e)),
       });
     interval(3000)
-      .pipe(takeUntilDestroyed(this.destroy))
+      .pipe(
+        filter(() => typeof document === 'undefined' || !document.hidden),
+        takeUntilDestroyed(this.destroy),
+      )
       .subscribe(() => {
         const b = this.batch();
         if (b && ['pending', 'running'].includes(b.status)) this.pollBatch(b.batch_id);

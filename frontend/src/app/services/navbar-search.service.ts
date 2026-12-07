@@ -80,6 +80,8 @@ const SEARCH_QUERY_PARAM_NAMES = [
   'uploaded_before_year',
 ] as const;
 
+type SearchQueryParamName = (typeof SEARCH_QUERY_PARAM_NAMES)[number];
+
 const TAG_FILTER_MODES = new Set<string>(Object.values(TagFilterMode));
 const NSFW_FILTERS = new Set<string>(Object.values(NsfwFilter));
 const SENSITIVE_FILTERS = new Set<string>(Object.values(SensitiveFilter));
@@ -87,35 +89,75 @@ const MEDIA_TYPES = new Set<string>(Object.values(MediaType));
 const SORT_BY_VALUES = new Set<string>(['captured_at', 'uploaded_at', 'filename', 'file_size']);
 const SORT_ORDER_VALUES = new Set<string>(['asc', 'desc']);
 
+type AdvancedFilterFieldKind =
+  | { kind: 'stringArray'; allowed?: Set<string>; deduplicateOnNormalize?: boolean }
+  | { kind: 'string' }
+  | { kind: 'boolean' }
+  | { kind: 'integer' }
+  | { kind: 'enum'; allowed: Set<string> };
+
+interface AdvancedFilterFieldSpec<K extends keyof AdvancedSearchFilters = keyof AdvancedSearchFilters> {
+  key: K;
+  param: SearchQueryParamName & keyof MediaSearchParams;
+  spec: AdvancedFilterFieldKind;
+}
+
+const ADVANCED_FILTER_FIELDS: readonly AdvancedFilterFieldSpec[] = [
+  { key: 'excludeTags', param: 'exclude_tag', spec: { kind: 'stringArray' } },
+  { key: 'mode', param: 'mode', spec: { kind: 'enum', allowed: TAG_FILTER_MODES } },
+  { key: 'characterMode', param: 'character_mode', spec: { kind: 'enum', allowed: TAG_FILTER_MODES } },
+  { key: 'seriesMode', param: 'series_mode', spec: { kind: 'enum', allowed: TAG_FILTER_MODES } },
+  { key: 'nsfw', param: 'nsfw', spec: { kind: 'enum', allowed: NSFW_FILTERS } },
+  { key: 'sensitive', param: 'sensitive', spec: { kind: 'enum', allowed: SENSITIVE_FILTERS } },
+  { key: 'status', param: 'status', spec: { kind: 'string' } },
+  { key: 'favorited', param: 'favorited', spec: { kind: 'boolean' } },
+  { key: 'mediaTypes', param: 'media_type', spec: { kind: 'stringArray', allowed: MEDIA_TYPES } },
+  { key: 'sortBy', param: 'sort_by', spec: { kind: 'enum', allowed: SORT_BY_VALUES } },
+  { key: 'sortOrder', param: 'sort_order', spec: { kind: 'enum', allowed: SORT_ORDER_VALUES } },
+  { key: 'capturedYear', param: 'captured_year', spec: { kind: 'integer' } },
+  { key: 'capturedMonth', param: 'captured_month', spec: { kind: 'integer' } },
+  { key: 'capturedDay', param: 'captured_day', spec: { kind: 'integer' } },
+  { key: 'capturedAfter', param: 'captured_after', spec: { kind: 'string' } },
+  { key: 'capturedBefore', param: 'captured_before', spec: { kind: 'string' } },
+  { key: 'capturedBeforeYear', param: 'captured_before_year', spec: { kind: 'integer' } },
+  { key: 'uploadedYear', param: 'uploaded_year', spec: { kind: 'integer' } },
+  { key: 'uploadedMonth', param: 'uploaded_month', spec: { kind: 'integer' } },
+  { key: 'uploadedDay', param: 'uploaded_day', spec: { kind: 'integer' } },
+  { key: 'uploadedAfter', param: 'uploaded_after', spec: { kind: 'string' } },
+  { key: 'uploadedBefore', param: 'uploaded_before', spec: { kind: 'string' } },
+  { key: 'uploadedBeforeYear', param: 'uploaded_before_year', spec: { kind: 'integer' } },
+];
+
+const EMPTY_ADVANCED_FILTERS: AdvancedSearchFilters = {
+  excludeTags: [],
+  mode: null,
+  characterMode: null,
+  seriesMode: null,
+  nsfw: null,
+  sensitive: null,
+  status: null,
+  favorited: null,
+  mediaTypes: [],
+  sortBy: null,
+  sortOrder: null,
+  capturedYear: null,
+  capturedMonth: null,
+  capturedDay: null,
+  capturedAfter: null,
+  capturedBefore: null,
+  capturedBeforeYear: null,
+  uploadedYear: null,
+  uploadedMonth: null,
+  uploadedDay: null,
+  uploadedAfter: null,
+  uploadedBefore: null,
+  uploadedBeforeYear: null,
+};
+
 @Injectable({ providedIn: 'root' })
 export class NavbarSearchService {
   readonly searchQueryParamNames = [...SEARCH_QUERY_PARAM_NAMES];
 
-  private readonly emptyAdvancedFilters: AdvancedSearchFilters = {
-    excludeTags: [],
-    mode: null,
-    characterMode: null,
-    seriesMode: null,
-    nsfw: null,
-    sensitive: null,
-    status: null,
-    favorited: null,
-    mediaTypes: [],
-    sortBy: null,
-    sortOrder: null,
-    capturedYear: null,
-    capturedMonth: null,
-    capturedDay: null,
-    capturedAfter: null,
-    capturedBefore: null,
-    capturedBeforeYear: null,
-    uploadedYear: null,
-    uploadedMonth: null,
-    uploadedDay: null,
-    uploadedAfter: null,
-    uploadedBefore: null,
-    uploadedBeforeYear: null,
-  };
   private readonly _draftChips = signal<SearchChip[]>([]);
   private readonly _draftText = signal('');
   private readonly _applied = signal<AppliedSearchState>({
@@ -123,7 +165,7 @@ export class NavbarSearchService {
     characterNames: [],
     seriesNames: [],
     ocrText: null,
-    advanced: this.emptyAdvancedFilters,
+    advanced: EMPTY_ADVANCED_FILTERS,
   });
   private skipNextUrlSync = false;
 
@@ -133,64 +175,30 @@ export class NavbarSearchService {
   readonly advancedFilters = computed(() => this._applied().advanced);
   readonly activeAdvancedFilterCount = computed(() => {
     const filters = this._applied().advanced;
-    return [
-      filters.excludeTags.length > 0,
-      filters.mode != null,
-      filters.characterMode != null,
-      filters.seriesMode != null,
-      filters.nsfw != null,
-      filters.sensitive != null,
-      filters.status != null,
-      filters.favorited != null,
-      filters.mediaTypes.length > 0,
-      filters.sortBy != null,
-      filters.sortOrder != null,
-      filters.capturedYear != null,
-      filters.capturedMonth != null,
-      filters.capturedDay != null,
-      filters.capturedAfter != null,
-      filters.capturedBefore != null,
-      filters.capturedBeforeYear != null,
-      filters.uploadedYear != null,
-      filters.uploadedMonth != null,
-      filters.uploadedDay != null,
-      filters.uploadedAfter != null,
-      filters.uploadedBefore != null,
-      filters.uploadedBeforeYear != null,
-    ].filter(Boolean).length;
+    return ADVANCED_FILTER_FIELDS.reduce((count, field) => {
+      const value = filters[field.key];
+      const active = Array.isArray(value) ? value.length > 0 : value != null;
+      return count + (active ? 1 : 0);
+    }, 0);
   });
   readonly appliedParams = computed<MediaSearchParams>(() => {
     const applied = this._applied();
-    return {
+    const params: MediaSearchParams = {
       tag: applied.tags.length > 0 ? applied.tags : undefined,
       character_name: applied.characterNames.length > 0 ? applied.characterNames : undefined,
       series_name: applied.seriesNames.length > 0 ? applied.seriesNames : undefined,
       ocr_text: applied.ocrText ?? undefined,
-      exclude_tag:
-        applied.advanced.excludeTags.length > 0 ? applied.advanced.excludeTags : undefined,
-      mode: applied.advanced.mode ?? undefined,
-      character_mode: applied.advanced.characterMode ?? undefined,
-      series_mode: applied.advanced.seriesMode ?? undefined,
-      nsfw: applied.advanced.nsfw ?? undefined,
-      sensitive: applied.advanced.sensitive ?? undefined,
-      status: applied.advanced.status ?? undefined,
-      favorited: applied.advanced.favorited ?? undefined,
-      media_type: applied.advanced.mediaTypes.length > 0 ? applied.advanced.mediaTypes : undefined,
-      sort_by: applied.advanced.sortBy ?? undefined,
-      sort_order: applied.advanced.sortOrder ?? undefined,
-      captured_year: applied.advanced.capturedYear ?? undefined,
-      captured_month: applied.advanced.capturedMonth ?? undefined,
-      captured_day: applied.advanced.capturedDay ?? undefined,
-      captured_after: applied.advanced.capturedAfter ?? undefined,
-      captured_before: applied.advanced.capturedBefore ?? undefined,
-      captured_before_year: applied.advanced.capturedBeforeYear ?? undefined,
-      uploaded_year: applied.advanced.uploadedYear ?? undefined,
-      uploaded_month: applied.advanced.uploadedMonth ?? undefined,
-      uploaded_day: applied.advanced.uploadedDay ?? undefined,
-      uploaded_after: applied.advanced.uploadedAfter ?? undefined,
-      uploaded_before: applied.advanced.uploadedBefore ?? undefined,
-      uploaded_before_year: applied.advanced.uploadedBeforeYear ?? undefined,
     };
+    const mutable = params as Record<string, unknown>;
+    for (const field of ADVANCED_FILTER_FIELDS) {
+      const value = applied.advanced[field.key];
+      mutable[field.param] = Array.isArray(value)
+        ? value.length > 0
+          ? value
+          : undefined
+        : value ?? undefined;
+    }
+    return params;
   });
 
   setText(value: string): void {
@@ -221,29 +229,19 @@ export class NavbarSearchService {
     this.setArrayParam(params, 'character_name', state.characterNames);
     this.setArrayParam(params, 'series_name', state.seriesNames);
     this.setScalarParam(params, 'ocr_text', state.ocrText);
-    this.setArrayParam(params, 'exclude_tag', state.advanced.excludeTags);
-    this.setScalarParam(params, 'mode', state.advanced.mode);
-    this.setScalarParam(params, 'character_mode', state.advanced.characterMode);
-    this.setScalarParam(params, 'series_mode', state.advanced.seriesMode);
-    this.setScalarParam(params, 'nsfw', state.advanced.nsfw);
-    this.setScalarParam(params, 'sensitive', state.advanced.sensitive);
-    this.setScalarParam(params, 'status', state.advanced.status);
-    this.setScalarParam(params, 'favorited', state.advanced.favorited);
-    this.setArrayParam(params, 'media_type', state.advanced.mediaTypes);
-    this.setScalarParam(params, 'sort_by', state.advanced.sortBy);
-    this.setScalarParam(params, 'sort_order', state.advanced.sortOrder);
-    this.setScalarParam(params, 'captured_year', state.advanced.capturedYear);
-    this.setScalarParam(params, 'captured_month', state.advanced.capturedMonth);
-    this.setScalarParam(params, 'captured_day', state.advanced.capturedDay);
-    this.setScalarParam(params, 'captured_after', state.advanced.capturedAfter);
-    this.setScalarParam(params, 'captured_before', state.advanced.capturedBefore);
-    this.setScalarParam(params, 'captured_before_year', state.advanced.capturedBeforeYear);
-    this.setScalarParam(params, 'uploaded_year', state.advanced.uploadedYear);
-    this.setScalarParam(params, 'uploaded_month', state.advanced.uploadedMonth);
-    this.setScalarParam(params, 'uploaded_day', state.advanced.uploadedDay);
-    this.setScalarParam(params, 'uploaded_after', state.advanced.uploadedAfter);
-    this.setScalarParam(params, 'uploaded_before', state.advanced.uploadedBefore);
-    this.setScalarParam(params, 'uploaded_before_year', state.advanced.uploadedBeforeYear);
+
+    for (const field of ADVANCED_FILTER_FIELDS) {
+      const value = state.advanced[field.key];
+      if (field.spec.kind === 'stringArray') {
+        this.setArrayParam(params, field.param, value as readonly string[]);
+      } else {
+        this.setScalarParam(
+          params,
+          field.param,
+          value as string | number | boolean | null | undefined,
+        );
+      }
+    }
     return params;
   }
 
@@ -274,36 +272,18 @@ export class NavbarSearchService {
   }
 
   addTag(value: string): void {
-    const normalized = value.trim();
-    if (!normalized) {
-      return;
-    }
-
-    const lowerValue = normalized.toLowerCase();
-    this.updateDraftChips((chips) =>
-      chips.some((chip) => chip.type === 'tag' && chip.value.toLowerCase() === lowerValue)
-        ? chips
-        : [...chips, { type: 'tag', value: normalized }],
-    );
-    this._draftText.set('');
+    this.addMetadataFilter('tag', value);
   }
 
   addCharacter(value: string): void {
-    const normalized = value.trim();
-    if (!normalized) {
-      return;
-    }
-
-    const lowerValue = normalized.toLowerCase();
-    this.updateDraftChips((chips) =>
-      chips.some((chip) => chip.type === 'character' && chip.value.toLowerCase() === lowerValue)
-        ? chips
-        : [...chips, { type: 'character', value: normalized }],
-    );
-    this._draftText.set('');
+    this.addMetadataFilter('character', value);
   }
 
   addSeries(value: string): void {
+    this.addMetadataFilter('series', value);
+  }
+
+  addMetadataFilter(type: MetadataFilterType, value: string): void {
     const normalized = value.trim();
     if (!normalized) {
       return;
@@ -311,25 +291,11 @@ export class NavbarSearchService {
 
     const lowerValue = normalized.toLowerCase();
     this.updateDraftChips((chips) =>
-      chips.some((chip) => chip.type === 'series' && chip.value.toLowerCase() === lowerValue)
+      chips.some((chip) => chip.type === type && chip.value.toLowerCase() === lowerValue)
         ? chips
-        : [...chips, { type: 'series', value: normalized }],
+        : [...chips, { type, value: normalized }],
     );
     this._draftText.set('');
-  }
-
-  addMetadataFilter(type: MetadataFilterType, value: string): void {
-    switch (type) {
-      case 'tag':
-        this.addTag(value);
-        return;
-      case 'character':
-        this.addCharacter(value);
-        return;
-      case 'series':
-        this.addSeries(value);
-        return;
-    }
   }
 
   setOcr(value: string): void {
@@ -385,7 +351,7 @@ export class NavbarSearchService {
       characterNames: [],
       seriesNames: [],
       ocrText: null,
-      advanced: this.emptyAdvancedFilters,
+      advanced: EMPTY_ADVANCED_FILTERS,
     });
   }
 
@@ -412,83 +378,59 @@ export class NavbarSearchService {
   }
 
   private normalizeAdvancedFilters(filters: AdvancedSearchFilters): AdvancedSearchFilters {
-    return {
-      excludeTags: filters.excludeTags.map((tag) => tag.trim()).filter(Boolean),
-      mode: filters.mode,
-      characterMode: filters.characterMode,
-      seriesMode: filters.seriesMode,
-      nsfw: filters.nsfw,
-      sensitive: filters.sensitive,
-      status: filters.status?.trim() || null,
-      favorited: filters.favorited,
-      mediaTypes: [...filters.mediaTypes],
-      sortBy: filters.sortBy,
-      sortOrder: filters.sortOrder,
-      capturedYear: filters.capturedYear,
-      capturedMonth: filters.capturedMonth,
-      capturedDay: filters.capturedDay,
-      capturedAfter: filters.capturedAfter?.trim() || null,
-      capturedBefore: filters.capturedBefore?.trim() || null,
-      capturedBeforeYear: filters.capturedBeforeYear,
-      uploadedYear: filters.uploadedYear,
-      uploadedMonth: filters.uploadedMonth,
-      uploadedDay: filters.uploadedDay,
-      uploadedAfter: filters.uploadedAfter?.trim() || null,
-      uploadedBefore: filters.uploadedBefore?.trim() || null,
-      uploadedBeforeYear: filters.uploadedBeforeYear,
-    };
+    const normalized: Record<string, unknown> = {};
+    for (const field of ADVANCED_FILTER_FIELDS) {
+      const raw = filters[field.key];
+      switch (field.spec.kind) {
+        case 'stringArray': {
+          const items = raw as string[];
+          normalized[field.key] = field.spec.allowed
+            ? [...items]
+            : items.map((item) => item.trim()).filter(Boolean);
+          break;
+        }
+        case 'string':
+          normalized[field.key] = (raw as string | null)?.trim() || null;
+          break;
+        default:
+          normalized[field.key] = raw;
+      }
+    }
+    return normalized as unknown as AdvancedSearchFilters;
   }
 
   private stateFromQueryParams(params: SearchParamReader): AppliedSearchState {
-    const tags = this.uniqueTrimmed(params.getAll('tag'));
-    const characterNames = this.uniqueTrimmed(params.getAll('character_name'));
-    const seriesNames = this.uniqueTrimmed(params.getAll('series_name'));
-    const ocrText = params.get('ocr_text')?.trim() || null;
+    const parsedAdvanced: Record<string, unknown> = {};
+    for (const field of ADVANCED_FILTER_FIELDS) {
+      switch (field.spec.kind) {
+        case 'stringArray': {
+          const values = this.uniqueTrimmed(params.getAll(field.param));
+          parsedAdvanced[field.key] = field.spec.allowed
+            ? values.filter((value) => (field.spec as { allowed: Set<string> }).allowed.has(value))
+            : values;
+          break;
+        }
+        case 'string':
+          parsedAdvanced[field.key] = params.get(field.param)?.trim() || null;
+          break;
+        case 'boolean':
+          parsedAdvanced[field.key] = this.parseBoolean(params.get(field.param));
+          break;
+        case 'integer':
+          parsedAdvanced[field.key] = this.parseInteger(params.get(field.param));
+          break;
+        case 'enum':
+          parsedAdvanced[field.key] = this.parseEnum(params.get(field.param), field.spec.allowed);
+          break;
+      }
+    }
+
     return {
-      tags,
-      characterNames,
-      seriesNames,
-      ocrText,
-      advanced: this.normalizeAdvancedFilters({
-        excludeTags: this.uniqueTrimmed(params.getAll('exclude_tag')),
-        mode: this.parseEnum(params.get('mode'), TAG_FILTER_MODES) as TagFilterMode | null,
-        characterMode: this.parseEnum(
-          params.get('character_mode'),
-          TAG_FILTER_MODES,
-        ) as TagFilterMode | null,
-        seriesMode: this.parseEnum(
-          params.get('series_mode'),
-          TAG_FILTER_MODES,
-        ) as TagFilterMode | null,
-        nsfw: this.parseEnum(params.get('nsfw'), NSFW_FILTERS) as NsfwFilter | null,
-        sensitive: this.parseEnum(
-          params.get('sensitive'),
-          SENSITIVE_FILTERS,
-        ) as SensitiveFilter | null,
-        status: params.get('status')?.trim() || null,
-        favorited: this.parseBoolean(params.get('favorited')),
-        mediaTypes: this.uniqueTrimmed(params.getAll('media_type')).filter((value) =>
-          MEDIA_TYPES.has(value),
-        ) as MediaType[],
-        sortBy: this.parseEnum(params.get('sort_by'), SORT_BY_VALUES) as
-          | MediaSearchParams['sort_by']
-          | null,
-        sortOrder: this.parseEnum(params.get('sort_order'), SORT_ORDER_VALUES) as
-          | MediaSearchParams['sort_order']
-          | null,
-        capturedYear: this.parseInteger(params.get('captured_year')),
-        capturedMonth: this.parseInteger(params.get('captured_month')),
-        capturedDay: this.parseInteger(params.get('captured_day')),
-        capturedAfter: params.get('captured_after')?.trim() || null,
-        capturedBefore: params.get('captured_before')?.trim() || null,
-        capturedBeforeYear: this.parseInteger(params.get('captured_before_year')),
-        uploadedYear: this.parseInteger(params.get('uploaded_year')),
-        uploadedMonth: this.parseInteger(params.get('uploaded_month')),
-        uploadedDay: this.parseInteger(params.get('uploaded_day')),
-        uploadedAfter: params.get('uploaded_after')?.trim() || null,
-        uploadedBefore: params.get('uploaded_before')?.trim() || null,
-        uploadedBeforeYear: this.parseInteger(params.get('uploaded_before_year')),
-      }),
+      tags: this.uniqueTrimmed(params.getAll('tag')),
+      characterNames: this.uniqueTrimmed(params.getAll('character_name')),
+      seriesNames: this.uniqueTrimmed(params.getAll('series_name')),
+      ocrText: params.get('ocr_text')?.trim() || null,
+      advanced: this.normalizeAdvancedFilters(parsedAdvanced as unknown as AdvancedSearchFilters),
     };
   }
 

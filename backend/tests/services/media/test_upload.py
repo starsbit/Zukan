@@ -155,27 +155,14 @@ async def test_upload_service_marks_item_done_and_refreshes_batch(fake_db, stub_
     stub_query.get_import_batch.return_value = batch
     stub_query.get_import_batch_statuses.return_value = statuses
     service = MediaUploadService(fake_db, processing=SimpleNamespace(), query=stub_query)
-    with patch.object(service, '_auto_compute_recommendation_groups_for_batch', AsyncMock()) as auto_compute:
-        await service.mark_upload_batch_item_done(uuid.uuid4())
+    await service.mark_upload_batch_item_done(uuid.uuid4())
     assert item.status == ItemStatus.done
     assert item.step == ProcessingStep.tag
     assert batch.total_items == 2
     assert batch.done_items == 1
     assert batch.failed_items == 1
     assert batch.status == BatchStatus.partial_failed
-    auto_compute.assert_not_awaited()
     fake_db.commit.assert_awaited_once()
-
-@pytest.mark.asyncio
-async def test_upload_service_build_upload_response_proxies_upload_files(fake_db, stub_query):
-    service = MediaUploadService(fake_db, processing=SimpleNamespace(), query=stub_query)
-
-    expected = SimpleNamespace(batch_id=uuid.uuid4())
-    with patch.object(service, "upload_files", AsyncMock(return_value=expected)) as upload_files:
-        response = await service.build_upload_response(SimpleNamespace(), [])
-
-    assert response is expected
-    upload_files.assert_awaited_once()
 
 @pytest.mark.asyncio
 async def test_upload_service_upload_files_passes_external_refs(fake_db, stub_query):

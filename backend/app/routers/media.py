@@ -1,9 +1,7 @@
-from backend.app.utils.library_paths import resolve_media_path
 import uuid
 from datetime import datetime
 from typing import Annotated, Literal
 from fastapi import (
-    HTTPException,
     APIRouter,
     Depends,
     Header,
@@ -14,16 +12,18 @@ from fastapi import (
 )
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from backend.app.database import get_db
 from backend.app.config import settings
 from backend.app.routers.deps import current_user
+from backend.app.routers.media_assets import (
+    _media_asset_path,  # noqa: F401
+    router as media_assets_router,
+)
 from backend.app.errors.error import AppError
-from backend.app.errors.media import poster_not_available, thumbnail_not_available
 from backend.app.models.auth import User
-from backend.app.models.media import ProcessingStatus, TaggingStatus
 from backend.app.models.relations import MediaEntityType
 from backend.app.schemas import (
     AUTHENTICATED_ERROR_RESPONSES,
@@ -73,37 +73,13 @@ from backend.app.utils.idempotency import (
 from backend.app.utils.rate_limit import rate_limit
 from backend.app.utils.storage import zip_media, stream_archive
 from backend.app.storage.io import run_storage_io
-from backend.app.storage.filesystem import StorageUnavailable
 
 router = APIRouter(
     prefix="/media", tags=["media"], responses=AUTHENTICATED_ERROR_RESPONSES
 )
+router.include_router(media_assets_router)
 IDEMPOTENCY_BEHAVIOR_DOC = "Idempotency behavior when `Idempotency-Key` is provided: same key + same payload replays the original status code and JSON response body; same key + different payload is rejected with `409 idempotency_key_conflict`; keys are retained for about 24 hours in process-local memory."
 IDEMPOTENCY_HEADER_DOC = "Optional idempotency key for safe retries. Within the same user+method+path scope for about 24 hours: same key + same payload replays original status/body; same key + different payload returns 409."
-UNREADY_PREVIEW_STATUSES = {
-    TaggingStatus.PENDING.value,
-    TaggingStatus.PROCESSING.value,
-    ProcessingStatus.PENDING.value,
-    ProcessingStatus.PROCESSING.value,
-}
-
-
-def _media_asset_path(value: str):
-    if settings.library_paths_relative:
-        from backend.app.services.library_storage import storage_available
-        if not storage_available():
-            raise HTTPException(503, 'Library storage is unavailable; metadata is retained')
-    try:
-        path = resolve_media_path(value)
-        if not path.is_file():
-            raise HTTPException(404, 'Media file is unavailable; metadata is retained')
-        return path
-    except StorageUnavailable as exc:
-        raise HTTPException(503, str(exc)) from exc
-    except PermissionError as exc:
-        raise HTTPException(503, "Library file is not readable; check share ACLs") from exc
-    except (ValueError, OSError) as exc:
-        raise HTTPException(404, 'Media file is unavailable; metadata is retained') from exc
 
 
 def _media_services(db: AsyncSession) -> tuple[
@@ -317,14 +293,15 @@ async def list_media(
     page_size: int = Query(
         default=20, ge=1, le=1000, description="Maximum number of items to return."
     ),
-    include_total: bool = Query(
-        default=True,
-        description="Whether to compute the total count. Set to false to skip the COUNT query for faster pagination.",
+    include_total: bool | None = Query(
+        default=None,
+        description="Whether to compute the total count. Defaults to true on the initial page and false when `after` is supplied.",
     ),
     user: User = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ):
     query, _, _, _, _, _ = _media_services(db)
+    resolved_include_total = include_total if include_total is not None else after is None
     return await query.list_media(
         user=user,
         state=state,
@@ -347,7 +324,7 @@ async def list_media(
         sort_by=sort_by,
         sort_order=sort_order,
         ocr_text=None,
-        include_total=include_total,
+        include_total=resolved_include_total,
     )
 
 
@@ -442,14 +419,15 @@ async def search_media(
         default=None,
         description="Case-insensitive OCR text search with fuzzy matching to tolerate noisy characters inside words.",
     ),
-    include_total: bool = Query(
-        default=True,
-        description="Whether to compute the total count. Set to false to skip the COUNT query for faster pagination.",
+    include_total: bool | None = Query(
+        default=None,
+        description="Whether to compute the total count. Defaults to true on the initial page and false when `after` is supplied.",
     ),
     user: User = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ):
     query, _, _, _, _, _ = _media_services(db)
+    resolved_include_total = include_total if include_total is not None else after is None
     return await query.list_media(
         user=user,
         state=state,
@@ -472,7 +450,7 @@ async def search_media(
         sort_by=sort_by,
         sort_order=sort_order,
         ocr_text=ocr_text,
-        include_total=include_total,
+        include_total=resolved_include_total,
     )
 
 
@@ -705,7 +683,9 @@ async def get_library_classification_suggestions(
     user: User = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await MediaLibraryEnrichmentService(db).enrich_media(media_id, apply=False)
+    result = await MediaLibraryEnrichmentService(db).enrich_media(
+        media_id, apply=False, backfill_missing=False
+    )
     if result.metadata.get("reason") == "media_not_found":
         raise AppError(
             status_code=404, code="media_not_found", detail="Media not found"
@@ -941,79 +921,6 @@ async def update_media(
 ):
     _, _, _, _, _, metadata = _media_services(db)
     return await metadata.update_media_metadata(media_id, user, body)
-
-
-@router.get(
-    "/{media_id:uuid}/file",
-    summary="Download Original Media",
-    description="Download the original uploaded media binary.",
-    response_class=FileResponse,
-    responses={
-        200: {
-            "content": {
-                "application/octet-stream": {
-                    "schema": {"type": "string", "format": "binary"}
-                }
-            },
-            "description": "Original media file.",
-        },
-        **error_responses(403, 404),
-    },
-)
-async def get_media_file(media_id: uuid.UUID, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
-    query, _, _, _, _, _ = _media_services(db)
-    media = await query.get_visible_media(media_id, user)
-    return FileResponse(await run_storage_io(_media_asset_path, media.filepath), media_type=media.mime_type)
-
-
-@router.get(
-    "/{media_id:uuid}/thumbnail",
-    summary="Download Media Thumbnail",
-    description="Download a generated thumbnail for supported media.",
-    response_class=FileResponse,
-    responses={
-        200: {
-            "content": {
-                "image/webp": {
-                    "schema": {"type": "string", "format": "binary"}
-                }
-            },
-            "description": "WebP thumbnail image.",
-        },
-        **error_responses(403, 404),
-    },
-)
-async def get_media_thumbnail(media_id: uuid.UUID, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
-    query, _, _, _, _, _ = _media_services(db)
-    media = await query.get_visible_media(media_id, user)
-    if not media.thumbnail_path:
-        raise AppError(status_code=404, code=thumbnail_not_available, detail="Thumbnail not available")
-    return FileResponse(await run_storage_io(_media_asset_path, media.thumbnail_path), media_type="image/webp")
-
-
-@router.get(
-    "/{media_id:uuid}/poster",
-    summary="Download Media Poster",
-    description="Download a generated poster image for animated media when available.",
-    response_class=FileResponse,
-    responses={
-        200: {
-            "content": {
-                "image/png": {
-                    "schema": {"type": "string", "format": "binary"}
-                }
-            },
-            "description": "Poster image.",
-        },
-        **error_responses(403, 404),
-    },
-)
-async def get_media_poster(media_id: uuid.UUID, user: User = Depends(current_user), db: AsyncSession = Depends(get_db)):
-    query, _, _, _, _, _ = _media_services(db)
-    media = await query.get_visible_media(media_id, user)
-    if not media.poster_path:
-        raise AppError(status_code=404, code=poster_not_available, detail="Poster not available")
-    return FileResponse(await run_storage_io(_media_asset_path, media.poster_path), media_type="image/png")
 
 
 @router.delete(

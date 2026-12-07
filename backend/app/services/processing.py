@@ -72,7 +72,7 @@ class ProcessingService:
     ) -> ImportBatchListResponse:
         repo = ImportBatchRepository(self._db)
         total = await repo.count_for_user()
-        stmt = select(ImportBatch).where()
+        stmt = select(ImportBatch)
         if after:
             decoded = decode_cursor_typed(after, "datetime")
             if decoded is not None:
@@ -1179,12 +1179,6 @@ class ProcessingService:
 
     def _ocr_tokens(self, text: str | None) -> set[str]:
         return self._similarity.ocr_tokens(text)
-
-    def _weighted_jaccard(self, left: dict[str, float], right: dict[str, float]) -> float:
-        return self._similarity.weighted_jaccard(left, right)
-
-    def _token_jaccard(self, left: set[str], right: set[str]) -> float:
-        return self._similarity.token_jaccard(left, right)
 
     def _result_rows(self, result: Any) -> list[Any]:
         if result is None:

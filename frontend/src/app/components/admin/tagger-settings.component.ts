@@ -1,10 +1,10 @@
-import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { MatButtonModule } from '@angular/material/button';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { MatSelectModule } from '@angular/material/select';
-import { interval } from 'rxjs';
+import { Subscription, filter, interval } from 'rxjs';
 import { AdminTaggerStatus } from '../../models/admin';
 import { AdminClientService } from '../../services/web/admin-client.service';
 import { extractApiError } from '../../utils/api-error.utils';
@@ -13,6 +13,7 @@ const POLL_INTERVAL_MS = 3000;
 
 @Component({
   selector: 'zukan-tagger-settings',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [MatButtonModule, MatFormFieldModule, MatProgressSpinnerModule, MatSelectModule],
   template: `
     <section class="tagger-settings">
@@ -114,13 +115,11 @@ export class TaggerSettingsComponent {
     return provider.startsWith('CPU') ? ' (CPU)' : ' (GPU)';
   });
 
+  private pollSubscription: Subscription | null = null;
+
   constructor() {
+    this.destroyRef.onDestroy(() => this.stopPolling());
     this.refresh(true);
-    interval(POLL_INTERVAL_MS)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe(() => {
-        if (this.loading()) this.refresh(false);
-      });
   }
 
   apply(): void {
@@ -135,6 +134,7 @@ export class TaggerSettingsComponent {
         next: (status) => {
           this.submitting.set(false);
           this.status.set(status);
+          this.syncPolling();
         },
         error: (err) => {
           this.submitting.set(false);
@@ -157,8 +157,31 @@ export class TaggerSettingsComponent {
           this.status.set(status);
           if (select) this.selected.set(status.target ?? status.active);
           this.error.set(null);
+          this.syncPolling();
         },
         error: (err) => this.error.set(extractApiError(err)),
       });
+  }
+
+  private syncPolling(): void {
+    if (!this.loading()) {
+      this.stopPolling();
+      return;
+    }
+    if (this.pollSubscription) {
+      return;
+    }
+
+    this.pollSubscription = interval(POLL_INTERVAL_MS)
+      .pipe(
+        filter(() => typeof document === 'undefined' || !document.hidden),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe(() => this.refresh(false));
+  }
+
+  private stopPolling(): void {
+    this.pollSubscription?.unsubscribe();
+    this.pollSubscription = null;
   }
 }

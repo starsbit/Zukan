@@ -160,3 +160,33 @@ async def test_trash_media_by_character_name_tracks_trashed_and_already(fake_db,
     assert result.trashed_media == 1
     assert result.already_trashed == 1
     fake_db.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_list_character_names_uses_sql_pagination_and_cursor(fake_db, user):
+    service = RelationService(fake_db)
+    rows = [
+        SimpleNamespace(id=uuid.uuid4(), name="Saber", media_count=5),
+        SimpleNamespace(id=uuid.uuid4(), name="Rin", media_count=3),
+        SimpleNamespace(id=uuid.uuid4(), name="Sakura", media_count=2),
+    ]
+    with patch("backend.app.services.relations.MediaEntityRepository") as repo_cls:
+        repo_cls.return_value.count_entity_names = AsyncMock(return_value=3)
+        repo_cls.return_value.list_entity_names_page = AsyncMock(return_value=rows)
+        page = await service.list_character_names(user, page_size=2)
+
+    assert page.total == 3
+    assert page.has_more is True
+    assert [item.name for item in page.items] == ["Saber", "Rin"]
+    assert page.next_cursor is not None
+    repo_cls.return_value.list_entity_names_page.assert_awaited_once_with(
+        user=user,
+        entity_type=MediaEntityType.character,
+        query=None,
+        scope="accessible",
+        sort_by="media_count",
+        sort_order="desc",
+        after_val=None,
+        after_name=None,
+        limit=3,
+    )

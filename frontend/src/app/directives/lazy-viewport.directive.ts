@@ -1,4 +1,5 @@
 import { AfterViewInit, Directive, ElementRef, OnDestroy, inject, input, output } from '@angular/core';
+import { ViewportVisibilityService } from '../services/viewport-visibility.service';
 
 @Directive({
   selector: '[zukanLazyViewport]',
@@ -9,29 +10,21 @@ export class LazyViewportDirective implements AfterViewInit, OnDestroy {
   readonly visible = output<void>({ alias: 'zukanLazyViewportVisible' });
 
   private readonly element = inject<ElementRef<HTMLElement>>(ElementRef);
-  private observer?: IntersectionObserver;
+  private readonly viewportVisibility = inject(ViewportVisibilityService);
+  private stopObserving?: () => void;
   private emitted = false;
 
   ngAfterViewInit(): void {
-    if (typeof IntersectionObserver === 'undefined') {
-      this.emitVisible();
-      return;
-    }
-
-    this.observer = new IntersectionObserver(
-      (entries) => {
-        if (!entries.some((entry) => entry.isIntersecting)) {
-          return;
-        }
-        this.emitVisible();
-      },
-      { rootMargin: this.rootMargin() },
+    this.stopObserving = this.viewportVisibility.observe(
+      this.element.nativeElement,
+      this.rootMargin(),
+      () => this.emitVisible(),
     );
-    this.observer.observe(this.element.nativeElement);
   }
 
   ngOnDestroy(): void {
-    this.observer?.disconnect();
+    this.stopObserving?.();
+    this.stopObserving = undefined;
   }
 
   private emitVisible(): void {
@@ -40,7 +33,8 @@ export class LazyViewportDirective implements AfterViewInit, OnDestroy {
     }
 
     this.emitted = true;
-    this.observer?.disconnect();
+    this.stopObserving?.();
+    this.stopObserving = undefined;
     this.visible.emit();
   }
 }

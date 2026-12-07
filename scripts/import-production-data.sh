@@ -238,119 +238,150 @@ cleanup_restored_data() {
 
 DO $$
 DECLARE
+    has_tag_owner boolean := false;
+    has_entity_owner boolean := false;
     duplicate_tag_groups integer := 0;
     duplicate_entity_groups integer := 0;
+    tag_partition text;
+    entity_partition text;
 BEGIN
-    SELECT count(*) INTO duplicate_tag_groups
-    FROM (
-        SELECT owner_user_id, name
-        FROM tags
-        GROUP BY owner_user_id, name
-        HAVING count(*) > 1
-    ) duplicates;
+    SELECT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'tags'
+          AND column_name = 'owner_user_id'
+    ) INTO has_tag_owner;
+
+    SELECT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'owned_entities'
+          AND column_name = 'owner_user_id'
+    ) INTO has_entity_owner;
+
+    IF has_tag_owner THEN
+        tag_partition := 'owner_user_id, name';
+    ELSE
+        tag_partition := 'name';
+    END IF;
+
+    IF has_entity_owner THEN
+        entity_partition := 'owner_user_id, entity_type, normalized_name';
+    ELSE
+        entity_partition := 'entity_type, normalized_name';
+    END IF;
+
+    EXECUTE format(
+        'SELECT count(*) FROM (SELECT %s FROM tags GROUP BY %s HAVING count(*) > 1) duplicates',
+        tag_partition,
+        tag_partition
+    ) INTO duplicate_tag_groups;
 
     IF duplicate_tag_groups > 0 THEN
         RAISE NOTICE 'Merging % duplicate tag group(s) before constraints are restored', duplicate_tag_groups;
     END IF;
 
-    SELECT count(*) INTO duplicate_entity_groups
-    FROM (
-        SELECT owner_user_id, entity_type, normalized_name
-        FROM owned_entities
-        GROUP BY owner_user_id, entity_type, normalized_name
-        HAVING count(*) > 1
-    ) duplicates;
+    EXECUTE format(
+        'SELECT count(*) FROM (SELECT %s FROM owned_entities GROUP BY %s HAVING count(*) > 1) duplicates',
+        entity_partition,
+        entity_partition
+    ) INTO duplicate_entity_groups;
 
     IF duplicate_entity_groups > 0 THEN
         RAISE NOTICE 'Merging % duplicate owned entity group(s) before indexes are restored', duplicate_entity_groups;
     END IF;
-END $$;
 
-WITH ranked AS (
-    SELECT
-        id,
-        first_value(id) OVER (
-            PARTITION BY owner_user_id, name
-            ORDER BY media_count DESC, id
-        ) AS keep_id
-    FROM tags
-)
-UPDATE media_tags AS mt
-SET tag_id = ranked.keep_id
-FROM ranked
-WHERE mt.tag_id = ranked.id
-  AND ranked.id <> ranked.keep_id;
+    EXECUTE format($dedupe$
+        WITH ranked AS (
+            SELECT
+                id,
+                first_value(id) OVER (
+                    PARTITION BY %s
+                    ORDER BY media_count DESC, id
+                ) AS keep_id
+            FROM tags
+        )
+        UPDATE media_tags AS mt
+        SET tag_id = ranked.keep_id
+        FROM ranked
+        WHERE mt.tag_id = ranked.id
+          AND ranked.id <> ranked.keep_id
+    $dedupe$, tag_partition);
 
-DELETE FROM media_tags AS mt
-USING (
-    SELECT
-        ctid,
-        row_number() OVER (
-            PARTITION BY media_id, tag_id
-            ORDER BY
-                CASE source
-                    WHEN 'manual' THEN 0
-                    WHEN 'imported' THEN 1
-                    ELSE 2
-                END,
-                confidence DESC,
-                created_at DESC NULLS LAST,
-                ctid
-        ) AS row_number
-    FROM media_tags
-) AS ranked
-WHERE mt.ctid = ranked.ctid
-  AND ranked.row_number > 1;
+    DELETE FROM media_tags AS mt
+    USING (
+        SELECT
+            ctid,
+            row_number() OVER (
+                PARTITION BY media_id, tag_id
+                ORDER BY
+                    CASE source
+                        WHEN 'manual' THEN 0
+                        WHEN 'imported' THEN 1
+                        ELSE 2
+                    END,
+                    confidence DESC,
+                    created_at DESC NULLS LAST,
+                    ctid
+            ) AS row_number
+        FROM media_tags
+    ) AS ranked
+    WHERE mt.ctid = ranked.ctid
+      AND ranked.row_number > 1;
 
-WITH ranked AS (
-    SELECT
-        id,
-        first_value(id) OVER (
-            PARTITION BY owner_user_id, name
-            ORDER BY media_count DESC, id
-        ) AS keep_id
-    FROM tags
-)
-DELETE FROM tags AS t
-USING ranked
-WHERE t.id = ranked.id
-  AND ranked.id <> ranked.keep_id;
+    EXECUTE format($dedupe$
+        WITH ranked AS (
+            SELECT
+                id,
+                first_value(id) OVER (
+                    PARTITION BY %s
+                    ORDER BY media_count DESC, id
+                ) AS keep_id
+            FROM tags
+        )
+        DELETE FROM tags AS t
+        USING ranked
+        WHERE t.id = ranked.id
+          AND ranked.id <> ranked.keep_id
+    $dedupe$, tag_partition);
 
-UPDATE tags SET media_count = 0;
+    UPDATE tags SET media_count = 0;
 
-UPDATE tags AS t
-SET media_count = counts.media_count
-FROM (
-    SELECT tag_id, count(*)::int AS media_count
-    FROM media_tags
-    GROUP BY tag_id
-) AS counts
-WHERE counts.tag_id = t.id;
+    UPDATE tags AS t
+    SET media_count = counts.media_count
+    FROM (
+        SELECT tag_id, count(*)::int AS media_count
+        FROM media_tags
+        GROUP BY tag_id
+    ) AS counts
+    WHERE counts.tag_id = t.id;
 
-WITH ranked AS (
-    SELECT
-        id,
-        first_value(id) OVER (
-            PARTITION BY owner_user_id, entity_type, normalized_name
-            ORDER BY media_count DESC, updated_at DESC NULLS LAST, id
-        ) AS keep_id
-    FROM owned_entities
-)
-UPDATE media_entities AS me
-SET entity_id = ranked.keep_id
-FROM ranked
-WHERE me.entity_id = ranked.id
-  AND ranked.id <> ranked.keep_id;
+    EXECUTE format($dedupe$
+        WITH ranked AS (
+            SELECT
+                id,
+                first_value(id) OVER (
+                    PARTITION BY %s
+                    ORDER BY media_count DESC, updated_at DESC NULLS LAST, id
+                ) AS keep_id
+            FROM owned_entities
+        )
+        UPDATE media_entities AS me
+        SET entity_id = ranked.keep_id
+        FROM ranked
+        WHERE me.entity_id = ranked.id
+          AND ranked.id <> ranked.keep_id
+    $dedupe$, entity_partition);
 
-DO $$
-BEGIN
     IF to_regclass('public.library_classification_feedback') IS NOT NULL THEN
-        EXECUTE $dedupe$
+        EXECUTE format($dedupe$
             WITH ranked AS (
                 SELECT
                     id,
                     first_value(id) OVER (
-                        PARTITION BY owner_user_id, entity_type, normalized_name
+                        PARTITION BY %s
                         ORDER BY media_count DESC, updated_at DESC NULLS LAST, id
                     ) AS keep_id
                 FROM owned_entities
@@ -360,35 +391,37 @@ BEGIN
             FROM ranked
             WHERE feedback.suggested_entity_id = ranked.id
               AND ranked.id <> ranked.keep_id
-        $dedupe$;
+        $dedupe$, entity_partition);
     END IF;
+
+    EXECUTE format($dedupe$
+        WITH ranked AS (
+            SELECT
+                id,
+                first_value(id) OVER (
+                    PARTITION BY %s
+                    ORDER BY media_count DESC, updated_at DESC NULLS LAST, id
+                ) AS keep_id
+            FROM owned_entities
+        )
+        DELETE FROM owned_entities AS oe
+        USING ranked
+        WHERE oe.id = ranked.id
+          AND ranked.id <> ranked.keep_id
+    $dedupe$, entity_partition);
+
+    UPDATE owned_entities SET media_count = 0;
+
+    UPDATE owned_entities AS oe
+    SET media_count = counts.media_count
+    FROM (
+        SELECT entity_id, count(DISTINCT media_id)::int AS media_count
+        FROM media_entities
+        WHERE entity_id IS NOT NULL
+        GROUP BY entity_id
+    ) AS counts
+    WHERE counts.entity_id = oe.id;
 END $$;
-
-WITH ranked AS (
-    SELECT
-        id,
-        first_value(id) OVER (
-            PARTITION BY owner_user_id, entity_type, normalized_name
-            ORDER BY media_count DESC, updated_at DESC NULLS LAST, id
-        ) AS keep_id
-    FROM owned_entities
-)
-DELETE FROM owned_entities AS oe
-USING ranked
-WHERE oe.id = ranked.id
-  AND ranked.id <> ranked.keep_id;
-
-UPDATE owned_entities SET media_count = 0;
-
-UPDATE owned_entities AS oe
-SET media_count = counts.media_count
-FROM (
-    SELECT entity_id, count(DISTINCT media_id)::int AS media_count
-    FROM media_entities
-    WHERE entity_id IS NOT NULL
-    GROUP BY entity_id
-) AS counts
-WHERE counts.entity_id = oe.id;
 SQL
 
     info "Normalizing duplicate tags and owned entities before constraints."

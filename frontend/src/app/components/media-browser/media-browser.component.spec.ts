@@ -961,4 +961,68 @@ describe('MediaBrowserComponent', () => {
     expect(fixture.componentInstance.isMediaSelected('m2')).toBe(true);
   });
 
+  it('batches scroll and resize events via requestAnimationFrame without recording scroll anchors per scroll', async () => {
+    const queuedFrames: FrameRequestCallback[] = [];
+    let nextId = 10;
+    vi.stubGlobal('requestAnimationFrame', vi.fn((cb: FrameRequestCallback) => {
+      queuedFrames.push(cb);
+      return ++nextId;
+    }));
+    const cancelSpy = vi.fn();
+    vi.stubGlobal('cancelAnimationFrame', cancelSpy);
+
+    await configureBrowserTestingModule();
+
+    const fixture = TestBed.createComponent(MediaBrowserComponent);
+    fixture.componentRef.setInput('dayGroups', [
+      {
+        date: '2026-03-28',
+        label: 'March 28, 2026',
+        items: [makeMedia('m1', 100, 100)],
+      },
+    ] satisfies DayGroup[]);
+    fixture.componentRef.setInput('timeline', []);
+    fixture.detectChanges();
+
+    const recordSpy = vi.spyOn(
+      fixture.componentInstance as unknown as { recordScrollAnchor: () => void },
+      'recordScrollAnchor',
+    );
+    const frameCountBefore = queuedFrames.length;
+
+    window.dispatchEvent(new Event('scroll'));
+    window.dispatchEvent(new Event('resize'));
+    window.dispatchEvent(new Event('scroll'));
+
+    expect(queuedFrames.length - frameCountBefore).toBe(1);
+    expect(recordSpy).not.toHaveBeenCalled();
+
+    fixture.destroy();
+    expect(cancelSpy).toHaveBeenCalled();
+  });
+
+  it('skips restoreScrollAnchor on unrelated renders when anchorRestorePending is false', async () => {
+    await configureBrowserTestingModule();
+
+    const fixture = TestBed.createComponent(MediaBrowserComponent);
+    fixture.componentRef.setInput('dayGroups', [
+      {
+        date: '2026-03-28',
+        label: 'March 28, 2026',
+        items: [makeMedia('m1', 100, 100)],
+      },
+    ] satisfies DayGroup[]);
+    fixture.componentRef.setInput('timeline', []);
+    fixture.detectChanges();
+
+    const restoreSpy = vi.spyOn(
+      fixture.componentInstance as unknown as { restoreScrollAnchor: () => void },
+      'restoreScrollAnchor',
+    );
+
+    fixture.componentInstance.onDayHover('2026-03-28');
+    fixture.detectChanges();
+
+    expect(restoreSpy).not.toHaveBeenCalled();
+  });
 });

@@ -1,5 +1,5 @@
 import { BreakpointObserver } from '@angular/cdk/layout';
-import { Component, DestroyRef, computed, effect, ElementRef, inject, signal, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, ElementRef, inject, signal, viewChild } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormControl, ReactiveFormsModule } from '@angular/forms';
 import { MatAutocompleteModule, MatAutocompleteSelectedEvent, MatAutocompleteTrigger } from '@angular/material/autocomplete';
@@ -42,6 +42,7 @@ interface SearchSuggestion {
   ],
   templateUrl: './navbar-search.component.html',
   styleUrl: './navbar-search.component.scss',
+  changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class NavbarSearchComponent {
   private static readonly MOBILE_QUERY = '(max-width: 1023px)';

@@ -78,34 +78,24 @@ class TagService:
         total = await tags_repo.count_accessible(
             user=user, category=category, query=query, scope=scope
         )
-        tag_list = await tags_repo.list_accessible(
-            user=user, category=category, query=query, scope=scope
-        )
-        reverse = sort_order == "desc"
-        if sort_by == "name":
-            tag_list = sorted(
-                tag_list, key=lambda row: (row.name, row.id), reverse=reverse
-            )
-        else:
-            tag_list = sorted(
-                tag_list, key=lambda row: (row.media_count, row.id), reverse=reverse
-            )
+        after_val = None
+        after_id = None
         if after:
             value_type = "str" if sort_by == "name" else "int"
             decoded = decode_cursor_typed(after, value_type, id_type="int")
             if decoded is not None:
-                cursor_val, cursor_id = decoded
-                tag_list = [
-                    row
-                    for row in tag_list
-                    if _tag_row_after_cursor(
-                        row,
-                        sort_by=sort_by,
-                        sort_order=sort_order,
-                        cursor_val=cursor_val,
-                        cursor_id=cursor_id,
-                    )
-                ]
+                after_val, after_id = decoded
+        tag_list = await tags_repo.list_accessible_page(
+            user=user,
+            category=category,
+            query=query,
+            scope=scope,
+            sort_by=sort_by,
+            sort_order=sort_order,
+            after_val=after_val,
+            after_id=after_id,
+            limit=page_size + 1,
+        )
         has_more = len(tag_list) > page_size
         tag_list = tag_list[:page_size]
         next_cursor = None
@@ -503,13 +493,6 @@ def _merge_media_tag_payloads(media: Media, *, source_tag: Tag, target_tag: Tag)
     target_category = target_tag.category if target_tag.category != 0 else source_tag.category
     payloads.append((target_tag.name, target_category, merged_confidence))
     return payloads
-
-
-def _tag_row_after_cursor(row, *, sort_by: str, sort_order: str, cursor_val, cursor_id: int) -> bool:
-    row_val = row.name if sort_by == "name" else row.media_count
-    if sort_order == "asc":
-        return row_val > cursor_val or (row_val == cursor_val and row.id > cursor_id)
-    return row_val < cursor_val or (row_val == cursor_val and row.id < cursor_id)
 
 
 def _to_tag_read(tag) -> TagRead:

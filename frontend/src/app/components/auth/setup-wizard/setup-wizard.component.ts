@@ -1,4 +1,4 @@
-import { Component, inject, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject, input, output, signal } from '@angular/core';
 import {
   AbstractControl,
   FormBuilder,
@@ -41,6 +41,7 @@ function passwordMatchValidator(control: AbstractControl): ValidationErrors | nu
   ],
   templateUrl: './setup-wizard.component.html',
   styleUrl: './setup-wizard.component.scss',
+  changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class SetupWizardComponent {
   readonly loading = input(false);

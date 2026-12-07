@@ -1,5 +1,6 @@
 from __future__ import annotations
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 import logging
 import math
@@ -33,6 +34,7 @@ from backend.app.schemas import (
     LibraryClassificationFeedbackCreate,
 )
 from backend.app.services.embeddings import MediaEmbeddingService
+from backend.app.storage.io import run_storage_read_io
 
 TOKEN_RE = re.compile("[a-z0-9]+")
 MAX_SUGGESTIONS = 3
@@ -126,6 +128,7 @@ class MediaLibraryEnrichmentService:
         *,
         apply: bool = True,
         target_media: Media | None = None,
+        backfill_missing: bool = True,
     ) -> LibraryClassificationResult:
         target = (
             target_media
@@ -148,10 +151,11 @@ class MediaLibraryEnrichmentService:
         target_embedding = None
         try:
             await self._embeddings.ensure_for_media(target)
-            await self._embeddings.backfill_library_embeddings(
-                exclude_media_id=target_media_id,
-                limit=settings.library_classification_backfill_limit,
-            )
+            if backfill_missing:
+                await self._embeddings.backfill_library_embeddings(
+                    exclude_media_id=target_media_id,
+                    limit=settings.library_classification_backfill_limit,
+                )
             target_embedding = await self._embedding_repo.get_by_media_id(
                 target_media_id
             )
@@ -228,6 +232,11 @@ class MediaLibraryEnrichmentService:
                 accepted_character_names = exact
             remaining_missing_types.remove(entity_type)
         if MediaEntityType.character in remaining_missing_types:
+            histograms_by_media_id: dict[uuid.UUID, list[float]] = {}
+            if media_by_id:
+                histograms_by_media_id = await self._warm_color_histograms(
+                    [target, *media_by_id.values()]
+                )
             character_feedback_stats = await self._load_character_feedback_stats()
             prototype_decision = await self._score_character_prototypes(
                 target=target,
@@ -235,6 +244,7 @@ class MediaLibraryEnrichmentService:
                 if target_embedding is not None
                 else None,
                 feedback_stats=character_feedback_stats,
+                histograms_by_media_id=histograms_by_media_id,
             )
             neighbor_decision = self._score_signatures(
                 entity_type=MediaEntityType.character,
@@ -243,6 +253,7 @@ class MediaLibraryEnrichmentService:
                 target=target,
                 auto_apply=True,
                 feedback_stats=character_feedback_stats,
+                histograms_by_media_id=histograms_by_media_id,
             )
             decision = self._merge_decisions(prototype_decision, neighbor_decision)
             result.suggestions[MediaEntityType.character] = decision["suggestions"]
@@ -369,7 +380,6 @@ class MediaLibraryEnrichmentService:
         )
         if not targets_by_id:
             return {}
-        target_ids = list(targets_by_id)
         missing_types_by_id = {
             media_id: self._missing_entity_types(media)
             for media_id, media in targets_by_id.items()
@@ -436,6 +446,29 @@ class MediaLibraryEnrichmentService:
         context = await self._build_batch_context(
             targets_by_id={media_id: targets_by_id[media_id] for media_id in review_ids}
         )
+        character_warm_items: list[Media] = []
+        character_neighbor_ids: set[uuid.UUID] = set()
+        for media_id in review_ids:
+            if MediaEntityType.character not in missing_types_by_id[media_id]:
+                continue
+            target_neighbor_ids = [
+                neighbor.media_id
+                for neighbor in context.neighbors_by_media_id.get(media_id, [])
+                if neighbor.media_id in context.neighbor_media_by_id
+            ]
+            has_prototype_candidates = bool(
+                context.character_prototypes and media_id in context.target_embeddings
+            )
+            if target_neighbor_ids or has_prototype_candidates:
+                character_warm_items.append(targets_by_id[media_id])
+                character_neighbor_ids.update(target_neighbor_ids)
+        for neighbor_id in sorted(character_neighbor_ids, key=str):
+            character_warm_items.append(context.neighbor_media_by_id[neighbor_id])
+        histograms_by_media_id: dict[uuid.UUID, list[float]] = {}
+        if character_warm_items:
+            histograms_by_media_id = await self._warm_color_histograms(
+                character_warm_items
+            )
         accepted_character_names_by_id: dict[uuid.UUID, list[str]] = {}
         remaining_missing_types_by_id: dict[uuid.UUID, set[MediaEntityType]] = {}
         for media_id in review_ids:
@@ -473,6 +506,7 @@ class MediaLibraryEnrichmentService:
                     rejected=context.rejected_character_keys_by_media_id.get(
                         media_id, set()
                     ),
+                    histograms_by_media_id=histograms_by_media_id,
                 )
                 neighbor_decision = self._score_signatures(
                     entity_type=MediaEntityType.character,
@@ -481,6 +515,7 @@ class MediaLibraryEnrichmentService:
                     target=target,
                     auto_apply=True,
                     feedback_stats=context.character_feedback_stats,
+                    histograms_by_media_id=histograms_by_media_id,
                 )
                 decision = self._merge_decisions(prototype_decision, neighbor_decision)
                 result.suggestions[MediaEntityType.character] = decision["suggestions"]
@@ -686,7 +721,7 @@ class MediaLibraryEnrichmentService:
         return self._extract_media_list(await self._db.execute(stmt))
 
     async def _load_exact_matches(self, target: Media) -> list[Media]:
-        if not target.phash or False:
+        if not target.phash:
             return []
         stmt = (
             select(Media)
@@ -734,8 +769,7 @@ class MediaLibraryEnrichmentService:
         return bool(
             media is not None
             and media.id == media_id
-            and True
-            and (media.deleted_at is None)
+            and media.deleted_at is None
         )
 
     def _extract_scalar(self, result: Any) -> Any:
@@ -791,6 +825,7 @@ class MediaLibraryEnrichmentService:
         target: Media,
         auto_apply: bool,
         feedback_stats: dict[tuple[str, ...], CharacterFeedbackStats] | None = None,
+        histograms_by_media_id: dict[uuid.UUID, list[float]] | None = None,
     ) -> dict[str, Any]:
         votes: dict[tuple[str, ...], SignatureVote] = {}
         target_profile: MediaSimilarityProfile | None = None
@@ -811,9 +846,17 @@ class MediaLibraryEnrichmentService:
             vote = votes.setdefault(signature, SignatureVote(names=names, normalized_signature=signature))
             if entity_type == MediaEntityType.character:
                 if target_profile is None:
-                    target_profile = self._hybrid_similarity.media_profile(target, [1.0, 0.0])
+                    target_profile = self._build_media_profile(
+                        target,
+                        [1.0, 0.0],
+                        histograms_by_media_id=histograms_by_media_id,
+                    )
                     target_profile.support_count = 10
-                candidate_profile = self._hybrid_similarity.media_profile(media, _synthetic_cosine_vector(neighbor.similarity))
+                candidate_profile = self._build_media_profile(
+                    media,
+                    _synthetic_cosine_vector(neighbor.similarity),
+                    histograms_by_media_id=histograms_by_media_id,
+                )
                 candidate_profile.support_count = 10
                 hybrid = self._hybrid_similarity.score(target_profile, candidate_profile, apply_confidence=False)
                 adjusted_similarity = self._character_evidence_score(
@@ -891,6 +934,7 @@ class MediaLibraryEnrichmentService:
         target: Media,
         target_embedding: list[float] | None,
         feedback_stats: dict[tuple[str, ...], CharacterFeedbackStats] | None = None,
+        histograms_by_media_id: dict[uuid.UUID, list[float]] | None = None,
     ) -> dict[str, Any]:
         if not target_embedding:
             return {
@@ -903,12 +947,24 @@ class MediaLibraryEnrichmentService:
             media_id=target.id, entity_type=MediaEntityType.character
         )
         prototypes = await self._build_character_prototypes(target_media_id=target.id)
+        resolved_histograms = (
+            dict(histograms_by_media_id)
+            if isinstance(histograms_by_media_id, dict)
+            else {}
+        )
+        if target.id not in resolved_histograms and any(
+            prototype.normalized_signature not in rejected for prototype in prototypes
+        ):
+            warmed = await self._warm_color_histograms([target])
+            if isinstance(warmed, dict):
+                resolved_histograms.update(warmed)
         return self._score_character_prototypes_from_context(
             target=target,
             target_embedding=target_embedding,
             feedback_stats=feedback_stats,
             prototypes=prototypes,
             rejected=rejected,
+            histograms_by_media_id=resolved_histograms,
         )
 
     def _score_character_prototypes_from_context(
@@ -919,6 +975,7 @@ class MediaLibraryEnrichmentService:
         feedback_stats: dict[tuple[str, ...], CharacterFeedbackStats] | None = None,
         prototypes: list[CharacterPrototype] | None = None,
         rejected: set[tuple[str, ...]] | None = None,
+        histograms_by_media_id: dict[uuid.UUID, list[float]] | None = None,
     ) -> dict[str, Any]:
         if not target_embedding:
             return {
@@ -929,12 +986,18 @@ class MediaLibraryEnrichmentService:
             }
 
         ranked: list[SignatureVote] = []
-        target_profile = self._hybrid_similarity.media_profile(target, _normalized(target_embedding))
-        target_profile.support_count = 10
+        target_profile: MediaSimilarityProfile | None = None
         rejected = rejected or set()
         for prototype in prototypes or []:
             if prototype.normalized_signature in rejected:
                 continue
+            if target_profile is None:
+                target_profile = self._build_media_profile(
+                    target,
+                    _normalized(target_embedding),
+                    histograms_by_media_id=histograms_by_media_id,
+                )
+                target_profile.support_count = 10
             prototype_profile = _profile_from_character_prototype(prototype)
             hybrid = self._hybrid_similarity.score(target_profile, prototype_profile)
             evidence_score = self._character_evidence_score(
@@ -1034,6 +1097,7 @@ class MediaLibraryEnrichmentService:
         rows = (await self._db.execute(stmt)).all()
         prototypes_by_signature: dict[tuple[str, ...], list[CharacterPrototype]] = {}
         used_support_keys: dict[tuple[str, ...], set[str]] = {}
+        histograms_by_media_id: dict[uuid.UUID, list[float]] = {}
         for row in rows:
             name = str(row.name or "").strip()
             signature = (self._normalize_name(name),)
@@ -1049,38 +1113,53 @@ class MediaLibraryEnrichmentService:
             vector = _normalized(embedding)
             if not vector:
                 continue
-            media_profile = self._hybrid_similarity.media_profile(media, vector)
             prototypes = prototypes_by_signature.setdefault(signature, [])
             best = max(
                 prototypes,
                 key=lambda prototype: _cosine_similarity(vector, prototype.centroid),
                 default=None,
             )
-            if (
-                best is not None
+            merge_target = (
+                best
+                if best is not None
                 and _cosine_similarity(vector, best.centroid)
                 >= settings.library_classification_prototype_cluster_similarity
+                else None
+            )
+            if (
+                merge_target is None
+                and len(prototypes)
+                >= settings.library_classification_prototype_max_per_entity
             ):
-                best.centroid = _normalized(
+                continue
+            media_id = getattr(media, "id", None)
+            if media_id is not None and media_id in histograms_by_media_id:
+                color_histogram = histograms_by_media_id[media_id]
+            else:
+                color_histogram = await run_storage_read_io(
+                    self._hybrid_similarity.color_histogram_for_media, media
+                )
+                if media_id is not None:
+                    histograms_by_media_id[media_id] = color_histogram
+            media_profile = self._hybrid_similarity.media_profile(
+                media, vector, color_histogram=color_histogram
+            )
+            if merge_target is not None:
+                merge_target.centroid = _normalized(
                     [
-                        (best.centroid[index] * len(best.support_keys) + vector[index])
-                        / (len(best.support_keys) + 1)
-                        for index in range(min(len(best.centroid), len(vector)))
+                        (merge_target.centroid[index] * len(merge_target.support_keys) + vector[index])
+                        / (len(merge_target.support_keys) + 1)
+                        for index in range(min(len(merge_target.centroid), len(vector)))
                     ]
                 )
-                best.support_keys.add(support_key)
-                best_profile = _profile_from_character_prototype(best)
+                merge_target.support_keys.add(support_key)
+                best_profile = _profile_from_character_prototype(merge_target)
                 merged_profile = self._hybrid_similarity.prototype_profile(
                     [best_profile, media_profile]
                 )
-                best.tags = merged_profile.tags
-                best.color_histogram = merged_profile.color_histogram
-                best.series_names = merged_profile.series_names
-                continue
-            if (
-                len(prototypes)
-                >= settings.library_classification_prototype_max_per_entity
-            ):
+                merge_target.tags = merged_profile.tags
+                merge_target.color_histogram = merged_profile.color_histogram
+                merge_target.series_names = merged_profile.series_names
                 continue
             prototypes.append(
                 CharacterPrototype(
@@ -1099,6 +1178,37 @@ class MediaLibraryEnrichmentService:
             for prototypes in prototypes_by_signature.values()
             for prototype in prototypes
         ]
+
+    def _build_media_profile(
+        self,
+        media: Media,
+        embedding: list[float],
+        *,
+        histograms_by_media_id: dict[uuid.UUID, list[float]] | None = None,
+    ) -> MediaSimilarityProfile:
+        if isinstance(histograms_by_media_id, dict):
+            media_id = getattr(media, "id", None)
+            return self._hybrid_similarity.media_profile(
+                media,
+                embedding,
+                color_histogram=histograms_by_media_id.get(media_id, []),
+            )
+        return self._hybrid_similarity.media_profile(media, embedding)
+
+    async def _warm_color_histograms(
+        self, items: Iterable[Media]
+    ) -> dict[uuid.UUID, list[float]]:
+        histograms_by_media_id: dict[uuid.UUID, list[float]] = {}
+        for item in items:
+            item_id = getattr(item, "id", None)
+            if item_id is not None and item_id in histograms_by_media_id:
+                continue
+            histogram = await run_storage_read_io(
+                self._hybrid_similarity.color_histogram_for_media, item
+            )
+            if item_id is not None:
+                histograms_by_media_id[item_id] = histogram
+        return histograms_by_media_id
 
     def _merge_decisions(self, primary: dict[str, Any], secondary: dict[str, Any]) -> dict[str, Any]:
         merged_suggestions = self._merge_suggestion_lists(primary.get("suggestions", []), secondary.get("suggestions", []))
@@ -1631,7 +1741,7 @@ class MediaLibraryEnrichmentService:
         self, payload: LibraryClassificationFeedbackCreate
     ) -> LibraryClassificationFeedback | None:
         media = await self._db.get(Media, payload.media_id)
-        if media is None or media.deleted_at is not None or False:
+        if media is None or media.deleted_at is not None:
             return None
         action = LibraryClassificationFeedbackAction(payload.action)
         feedback = LibraryClassificationFeedback(

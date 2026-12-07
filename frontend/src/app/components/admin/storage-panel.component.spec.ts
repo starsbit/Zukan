@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { StoragePanelComponent } from './storage-panel.component';
 import { API_BASE_URL } from '../../services/web/api.config';
 
@@ -35,6 +35,8 @@ describe('StoragePanelComponent', () => {
     return fixture;
   }
   afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
     http.verify();
   });
   it('loads persistent settings and shows unavailable metadata retention', () => {
@@ -69,5 +71,20 @@ describe('StoragePanelComponent', () => {
     http.expectOne('/api/v1/admin/storage').flush(status);
     expect(c.maintenanceResult()).toContain('1 records deleted');
     expect(c.maintenance()).toBeNull(); fixture.destroy();
+  });
+
+  it('skips storage status polling ticks while the document is hidden', async () => {
+    vi.useFakeTimers();
+    const hiddenSpy = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+
+    const fixture = create();
+    await vi.advanceTimersByTimeAsync(10000);
+    http.expectNone('/api/v1/admin/storage');
+
+    hiddenSpy.mockReturnValue(false);
+    await vi.advanceTimersByTimeAsync(5000);
+    http.expectOne('/api/v1/admin/storage').flush(status);
+
+    fixture.destroy();
   });
 });

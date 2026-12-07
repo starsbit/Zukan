@@ -2,9 +2,9 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 from typing import Any
-from sqlalchemy import Select, and_, desc, extract, func, select
+from sqlalchemy import Select, desc, extract, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import defer, selectinload
 from backend.app.errors.albums import album_not_found
 from backend.app.errors.error import AppError
 from backend.app.errors.media import media_not_found
@@ -82,8 +82,6 @@ class MediaQueryService:
         if media is None:
             detail = "Not found in trash" if trashed is True else "Not found"
             raise AppError(status_code=404, code=media_not_found, detail=detail)
-        if not self._can_manage_media(media, user):
-            raise AppError(status_code=403, code=media_not_found, detail="Forbidden")
         return media
 
     async def get_active_media(self, media_id: uuid.UUID) -> Media:
@@ -185,8 +183,7 @@ class MediaQueryService:
         self, media: Media, *, related_posts: list[RelatedMediaRead] | None = None
     ) -> MediaDetail:
         is_favorited = await self._favorite_repo.get_favorite(media.id) is not None
-        counts = await self._favorite_repo.get_favorite_counts([media.id])
-        favorite_count = counts.get(media.id, 0)
+        favorite_count = 1 if is_favorited else 0
         tag_details = [
             TagWithConfidence(
                 name=item.tag.name,
@@ -290,14 +287,14 @@ class MediaQueryService:
         rows = (await self._db.execute(stmt)).scalars().all()
         media_by_id = {media.id: media for media in rows}
         favorite_ids = await self._favorite_repo.get_favorited_ids(media_ids)
-        favorite_counts = await self._favorite_repo.get_favorite_counts(media_ids)
         related: list[RelatedMediaRead] = []
         for neighbor in neighbors:
             media = media_by_id.get(neighbor.media_id)
             if media is None:
                 continue
+            is_favorited = media.id in favorite_ids
             base = build_media_read(
-                media, media.id in favorite_ids, favorite_counts.get(media.id, 0)
+                media, is_favorited, 1 if is_favorited else 0
             )
             related.append(
                 RelatedMediaRead(
@@ -333,24 +330,27 @@ class MediaQueryService:
         include_total: bool = True,
     ) -> MediaCursorPage:
         stmt = self._build_base_list_stmt()
-        stmt = await self._apply_album_filter(stmt, user, album_id)
-        stmt = self._apply_state_and_visibility_filters(
-            stmt, user, state, nsfw, sensitive
+        stmt = await self._apply_common_filters(
+            stmt,
+            user=user,
+            state=state,
+            tags=tags,
+            character_names=character_names,
+            series_names=series_names,
+            exclude_tags=exclude_tags,
+            mode=mode,
+            character_mode=character_mode,
+            series_mode=series_mode,
+            nsfw=nsfw,
+            sensitive=sensitive,
+            status_filter=status_filter,
+            favorited=favorited,
+            media_type=media_type,
+            album_id=album_id,
+            ocr_text=ocr_text,
         )
-        stmt = self._apply_status_filter(stmt, status_filter)
-        stmt = self._apply_favorited_filter(stmt, user, favorited)
-        stmt = self._apply_visibility_scope(
-            stmt, user, state, album_id is not None, favorited
-        )
-        stmt = media_filters.apply_tag_filters(stmt, tags, exclude_tags, mode)
-        stmt = media_filters.apply_character_name_filter(
-            stmt, character_names, character_mode
-        )
-        stmt = media_filters.apply_series_name_filter(stmt, series_names, series_mode)
-        stmt = media_filters.apply_media_type_filters(stmt, media_type)
         stmt = media_filters.apply_captured_at_filters(stmt, metadata)
         stmt = media_filters.apply_uploaded_at_filters(stmt, metadata)
-        stmt = media_filters.apply_ocr_text_filter(stmt, ocr_text)
         total = await self._count_total(stmt, include_total)
         stmt = self._apply_cursor(stmt, after, sort_by, sort_order)
         rows = await self._fetch_page_rows(stmt, page_size, sort_by, sort_order)
@@ -358,7 +358,7 @@ class MediaQueryService:
         rows = rows[:page_size]
         media_ids = [row.id for row in rows]
         favorite_ids = await self._favorite_repo.get_favorited_ids(media_ids)
-        favorite_counts = await self._favorite_repo.get_favorite_counts(media_ids)
+        favorite_counts = {media_id: 1 for media_id in favorite_ids}
         tag_names_map = await self._fetch_tag_names(media_ids)
         next_cursor = self._build_next_cursor(rows, has_more, sort_by)
         return MediaCursorPage(
@@ -395,22 +395,25 @@ class MediaQueryService:
             extract("month", captured_at).label("month"),
             func.count(Media.id).label("count"),
         )
-        stmt = await self._apply_album_filter_for_count(stmt, user, album_id)
-        stmt = self._apply_state_and_visibility_filters_for_count(
-            stmt, user, state, nsfw, sensitive
+        stmt = await self._apply_common_filters(
+            stmt,
+            user=user,
+            state=state,
+            tags=tags,
+            character_names=character_names,
+            series_names=series_names,
+            exclude_tags=exclude_tags,
+            mode=mode,
+            character_mode=character_mode,
+            series_mode=series_mode,
+            nsfw=nsfw,
+            sensitive=sensitive,
+            status_filter=status_filter,
+            favorited=favorited,
+            media_type=media_type,
+            album_id=album_id,
+            ocr_text=ocr_text,
         )
-        stmt = self._apply_status_filter(stmt, status_filter)
-        stmt = self._apply_favorited_filter_for_count(stmt, user, favorited)
-        stmt = self._apply_visibility_scope(
-            stmt, user, state, album_id is not None, favorited
-        )
-        stmt = media_filters.apply_tag_filters(stmt, tags, exclude_tags, mode)
-        stmt = media_filters.apply_character_name_filter(
-            stmt, character_names, character_mode
-        )
-        stmt = media_filters.apply_series_name_filter(stmt, series_names, series_mode)
-        stmt = media_filters.apply_media_type_filters(stmt, media_type)
-        stmt = media_filters.apply_ocr_text_filter(stmt, ocr_text)
         stmt = stmt.group_by("year", "month").order_by(desc("year"), desc("month"))
         rows = (await self._db.execute(stmt)).all()
         return MediaTimeline(
@@ -420,37 +423,40 @@ class MediaQueryService:
             ]
         )
 
-    async def _apply_album_filter_for_count(self, stmt, user: User, album_id: uuid.UUID | None):
-        if album_id is None:
-            return stmt
-        await self._ensure_album_is_visible(user, album_id)
-        return stmt.join(AlbumMedia, AlbumMedia.media_id == Media.id).where(
-            AlbumMedia.album_id == album_id,
-        )
-
-    def _apply_state_and_visibility_filters_for_count(
+    async def _apply_common_filters(
         self,
-        stmt,
+        stmt: Select[Any],
+        *,
         user: User,
         state: MediaListState,
+        tags: list[str] | None,
+        character_names: list[str] | None,
+        series_names: list[str] | None,
+        exclude_tags: list[str] | None,
+        mode: TagFilterMode,
+        character_mode: TagFilterMode,
+        series_mode: TagFilterMode,
         nsfw: NsfwFilter,
         sensitive: SensitiveFilter,
-    ):
-        if state == MediaListState.TRASHED:
-            stmt = stmt.where(Media.deleted_at.is_not(None))
-            return stmt
-        stmt = stmt.where(Media.deleted_at.is_(None))
-        stmt = media_filters.apply_nsfw_list_filter(stmt, user, nsfw)
-        return media_filters.apply_sensitive_list_filter(stmt, user, sensitive)
-
-    def _apply_favorited_filter_for_count(
-        self, stmt, user: User, favorited: bool | None
-    ):
-        if favorited is True:
-            stmt = stmt.join(
-                UserFavorite, and_(UserFavorite.media_id == Media.id, True)
-            )
-        return stmt
+        status_filter: str | None,
+        favorited: bool | None,
+        media_type: list[str] | None,
+        album_id: uuid.UUID | None,
+        ocr_text: str | None,
+    ) -> Select[Any]:
+        stmt = await self._apply_album_filter(stmt, user, album_id)
+        stmt = self._apply_state_and_visibility_filters(
+            stmt, user, state, nsfw, sensitive
+        )
+        stmt = self._apply_status_filter(stmt, status_filter)
+        stmt = self._apply_favorited_filter(stmt, user, favorited)
+        stmt = media_filters.apply_tag_filters(stmt, tags, exclude_tags, mode)
+        stmt = media_filters.apply_character_name_filter(
+            stmt, character_names, character_mode
+        )
+        stmt = media_filters.apply_series_name_filter(stmt, series_names, series_mode)
+        stmt = media_filters.apply_media_type_filters(stmt, media_type)
+        return media_filters.apply_ocr_text_filter(stmt, ocr_text)
 
     async def list_character_suggestions(
         self,
@@ -510,7 +516,11 @@ class MediaQueryService:
             )
 
     def _build_base_list_stmt(self) -> Select[tuple[Media]]:
-        return select(Media).options()
+        return select(Media).options(
+            defer(Media.review_suggested_characters),
+            defer(Media.review_suggested_series),
+            defer(Media.review_suggestions_computed_at),
+        )
 
     async def _fetch_tag_names(self, media_ids: list[uuid.UUID]) -> dict[uuid.UUID, list[str]]:
         if not media_ids:
@@ -553,9 +563,6 @@ class MediaQueryService:
         stmt = media_filters.apply_nsfw_list_filter(stmt, user, nsfw)
         return media_filters.apply_sensitive_list_filter(stmt, user, sensitive)
 
-    def _apply_visibility_scope(self, stmt, user, state, album_scoped, favorited=None):
-        return stmt
-
     def _apply_status_filter(
         self,
         stmt: Select[tuple[Media]],
@@ -570,9 +577,7 @@ class MediaQueryService:
         self, stmt: Select[tuple[Media]], user: User, favorited: bool | None
     ) -> Select[tuple[Media]]:
         if favorited is True:
-            stmt = stmt.join(
-                UserFavorite, and_(UserFavorite.media_id == Media.id, True)
-            )
+            stmt = stmt.join(UserFavorite, UserFavorite.media_id == Media.id)
         return stmt
 
     async def _count_total(self, stmt: Select[tuple[Media]], include_total: bool) -> int | None:
@@ -654,19 +659,9 @@ class MediaQueryService:
             return None
         return media
 
-    def _can_manage_media(self, media, user):
-        return True
-
     async def _assert_media_visible_to_user(self, media: Media, user: User) -> None:
         # show_nsfw / show_sensitive are list preferences (applied by the "default"
         # NSFW/sensitive list filters), not access rules. Search can explicitly ask for
         # nsfw=include|only, so the items it returns must stay loadable here.
         if hidden_in_demo(media):
             raise AppError(status_code=404, code=media_not_found, detail="Not found")
-        if media.deleted_at is not None and not self._can_manage_media(media, user):
-            raise AppError(status_code=404, code=media_not_found, detail="Not found")
-        if media.deleted_at is None and not await self._media_repo.is_accessible(media.id, user):
-            raise AppError(status_code=404, code=media_not_found, detail="Not found")
-
-    def _is_media_visible_to_user(self, media, user):
-        return True

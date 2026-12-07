@@ -1,11 +1,12 @@
 from __future__ import annotations
 from backend.app.utils.library_paths import resolve_media_path
 
-from collections import Counter
+from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
 import logging
 import math
 from pathlib import Path
+import threading
 from typing import Iterable
 
 import numpy as np
@@ -25,6 +26,8 @@ HYBRID_COLOR_WEIGHT = 0.10
 NORMAL_SAME_SERIES_PENALTY = 0.95
 DISCOVERY_SAME_SERIES_PENALTY = 0.75
 TOP_TAG_LIMIT = 24
+DEFAULT_COLOR_CACHE_MAXSIZE = 2048
+_UNSET = object()
 
 
 @dataclass(frozen=True)
@@ -52,14 +55,30 @@ class MediaSimilarityProfile:
 
 
 class HybridSimilarityScorer:
-    def __init__(self) -> None:
-        self._color_cache: dict[str, list[float]] = {}
+    def __init__(self, *, color_cache_maxsize: int = DEFAULT_COLOR_CACHE_MAXSIZE) -> None:
+        self._color_cache_maxsize = max(1, color_cache_maxsize)
+        self._color_cache: OrderedDict[str, list[float]] = OrderedDict()
+        self._color_cache_lock = threading.Lock()
 
-    def media_profile(self, media: Media, embedding: list[float]) -> MediaSimilarityProfile:
+    def media_profile(
+        self,
+        media: Media,
+        embedding: list[float],
+        *,
+        color_histogram: list[float] | np.ndarray | None | object = _UNSET,
+    ) -> MediaSimilarityProfile:
+        if color_histogram is _UNSET:
+            resolved_histogram = self.color_histogram_for_media(media)
+        elif color_histogram is None:
+            resolved_histogram = []
+        elif isinstance(color_histogram, np.ndarray):
+            resolved_histogram = color_histogram.tolist()
+        else:
+            resolved_histogram = list(color_histogram)
         return MediaSimilarityProfile(
             embedding=normalized(embedding),
             tags=general_tag_names(media),
-            color_histogram=self.color_histogram_for_media(media),
+            color_histogram=resolved_histogram,
             series_names=series_names(media),
             support_count=1,
         )
@@ -122,14 +141,36 @@ class HybridSimilarityScorer:
             ),
         )
 
+    def get_cached_color_histogram(self, cache_key: str) -> list[float] | None:
+        with self._color_cache_lock:
+            cached = self._color_cache.get(cache_key)
+            if cached is not None:
+                self._color_cache.move_to_end(cache_key)
+            return cached
+
+    def set_cached_color_histogram(
+        self, cache_key: str, histogram: list[float]
+    ) -> list[float]:
+        with self._color_cache_lock:
+            if cache_key in self._color_cache:
+                self._color_cache[cache_key] = histogram
+                self._color_cache.move_to_end(cache_key)
+            else:
+                self._color_cache[cache_key] = histogram
+                while len(self._color_cache) > self._color_cache_maxsize:
+                    self._color_cache.popitem(last=False)
+            return histogram
+
     def color_histogram_for_media(self, media: Media) -> list[float]:
         path = first_existing_media_image_path(media)
         if path is None:
             return []
         cache_key = str(path)
-        if cache_key not in self._color_cache:
-            self._color_cache[cache_key] = compute_color_histogram(path)
-        return self._color_cache[cache_key]
+        cached = self.get_cached_color_histogram(cache_key)
+        if cached is not None:
+            return cached
+        histogram = compute_color_histogram(path)
+        return self.set_cached_color_histogram(cache_key, histogram)
 
 
 def normalized(vector: list[float]) -> list[float]:
@@ -199,7 +240,8 @@ def series_names(media: Media) -> set[str]:
 
 
 def first_existing_media_image_path(media: Media) -> Path | None:
-    for raw_path in (media.thumbnail_path, media.poster_path, media.filepath):
+    for attr in ("thumbnail_path", "poster_path", "filepath"):
+        raw_path = getattr(media, attr, None)
         if not raw_path:
             continue
         path = resolve_media_path(raw_path)

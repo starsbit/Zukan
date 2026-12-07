@@ -706,27 +706,6 @@ class MediaUploadService:
             external_refs_values=external_refs_values,
         )
 
-    async def build_upload_response(
-        self,
-        user: User,
-        files: list[UploadFile],
-        *,
-        album_id: uuid.UUID | None = None,
-        tags: list[str] | None = None,
-        captured_at_override: datetime | None = None,
-        captured_at_values: list[datetime] | None = None,
-        external_refs_values: list[list[ExternalRefCreate]] | None = None,
-    ) -> BatchUploadResponse:
-        return await self.upload_files(
-            user,
-            files,
-            album_id=album_id,
-            tags=tags,
-            captured_at_override=captured_at_override,
-            captured_at_values=captured_at_values,
-            external_refs_values=external_refs_values,
-        )
-
     async def ingest_url(
         self,
         user: User,
@@ -798,25 +777,6 @@ class MediaUploadService:
         else:
             batch.status = BatchStatus.done
         batch.finished_at = datetime.now(timezone.utc)
-
-    async def _auto_compute_recommendation_groups_for_batch(
-        self, batch: ImportBatch
-    ) -> None:
-        from backend.app.services.processing import ProcessingService
-
-        try:
-            await ProcessingService(self._db).list_batch_review_items(
-                batch_id=batch.id, include_recommendations=True, force_refresh=True
-            )
-            logger.info(
-                "Auto-computed recommendation groups for completed upload batch batch_id=%s",
-                batch.id,
-            )
-        except Exception:
-            logger.exception(
-                "Failed to auto-compute recommendation groups for completed upload batch batch_id=%s",
-                batch.id,
-            )
 
 
 def _normalize_utc(value: datetime) -> datetime:

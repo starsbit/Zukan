@@ -325,13 +325,6 @@ class MediaUpdate(BaseModel):
         return self
 
 
-class MediaListResponse(BaseModel):
-    total: int = Field(description="Total number of media items matching the current filters.")
-    page: int = Field(description="Current page number.")
-    page_size: int = Field(description="Number of items returned per page.")
-    items: list[MediaRead] = Field(description="Media returned for the current page.")
-
-
 class MediaCursorPage(BaseModel):
     total: int | None = Field(
         default=None,

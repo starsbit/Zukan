@@ -1,9 +1,12 @@
 from __future__ import annotations
+import errno
 import json
 from datetime import datetime, timezone
 import io
 from types import SimpleNamespace
 import uuid
+from fastapi import HTTPException
+import pytest
 from starlette.requests import Request as StarletteRequest
 from backend.app.config import settings
 from backend.app.models.media import MediaType, ProcessingStatus, TaggingStatus
@@ -335,9 +338,17 @@ def test_series_suggestions_contract(api_client, monkeypatch):
 def test_library_classification_suggestions_contract(api_client, monkeypatch):
     media_id = uuid.uuid4()
 
-    async def _fake_enrich(self, requested_media_id, *, apply=True, target_media=None):
+    async def _fake_enrich(
+        self,
+        requested_media_id,
+        *,
+        apply=True,
+        target_media=None,
+        backfill_missing=True,
+    ):
         assert requested_media_id == media_id
         assert apply is False
+        assert backfill_missing is False
         return SimpleNamespace(suggestions={MediaEntityType.character: [ImportBatchRecommendationSuggestionRead(name='Saber', confidence=0.92, source='prototype', model_version='clip_onnx_v1', visual_similarity=0.88, explanation='Matched trusted examples.')], MediaEntityType.series: [ImportBatchRecommendationSuggestionRead(name='Fate/stay night', confidence=0.8)]}, metadata={})
     monkeypatch.setattr(MediaLibraryEnrichmentService, 'enrich_media', _fake_enrich)
     response = api_client.get(f'/api/v1/media/{media_id}/library-classification-suggestions')
@@ -691,6 +702,61 @@ def test_get_media_poster_contract(api_client, monkeypatch, tmp_path):
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("image/png")
 
+
+def test_list_and_search_media_default_include_total_by_cursor(api_client, monkeypatch):
+    captured = []
+
+    async def _fake_list(self, **kwargs):
+        captured.append(kwargs["include_total"])
+        return {"total": None, "next_cursor": None, "has_more": False, "page_size": 5, "items": []}
+
+    monkeypatch.setattr(MediaQueryService, "list_media", _fake_list)
+
+    api_client.get("/api/v1/media", params={"page_size": 5})
+    api_client.get("/api/v1/media", params={"page_size": 5, "after": "cursor-1"})
+    api_client.get("/api/v1/media", params={"page_size": 5, "after": "cursor-1", "include_total": "true"})
+    api_client.get("/api/v1/media/search", params={"page_size": 5, "after": "cursor-2"})
+
+    assert captured == [True, False, True, False]
+
+
+def test_media_assets_emit_cache_headers_and_support_if_none_match(api_client, monkeypatch, tmp_path):
+    media_id = uuid.uuid4()
+    file_path = tmp_path / "a.webp"
+    thumb_path = tmp_path / "thumb.webp"
+    poster_path = tmp_path / "poster.png"
+    file_path.write_bytes(b"file-bytes")
+    thumb_path.write_bytes(b"thumb-bytes")
+    poster_path.write_bytes(b"poster-bytes")
+
+    async def _fake_visible(self, requested_media_id, user):
+        return SimpleNamespace(
+            id=media_id,
+            version=4,
+            filepath=str(file_path),
+            thumbnail_path=str(thumb_path),
+            poster_path=str(poster_path),
+            mime_type="image/webp",
+        )
+
+    monkeypatch.setattr(MediaQueryService, "get_visible_media", _fake_visible)
+
+    expected_cache_control = "private, max-age=86400, stale-while-revalidate=604800"
+    for variant in ("file", "thumbnail", "poster"):
+        first = api_client.get(f"/api/v1/media/{media_id}/{variant}")
+        assert first.status_code == 200
+        assert first.headers["cache-control"] == expected_cache_control
+        expected_etag = f'"{media_id}-4-{variant}"'
+        assert first.headers["etag"] == expected_etag
+
+        not_modified = api_client.get(
+            f"/api/v1/media/{media_id}/{variant}",
+            headers={"If-None-Match": expected_etag},
+        )
+        assert not_modified.status_code == 304
+        assert not_modified.headers["cache-control"] == expected_cache_control
+        assert not_modified.headers["etag"] == expected_etag
+
 def test_delete_media_contract(api_client, monkeypatch):
     async def _fake_delete(self, media_id, user):
         return None
@@ -782,3 +848,80 @@ def test_import_media_tagging_result_rejects_invalid_confidence(api_client):
     )
 
     assert response.status_code == 422
+
+
+def test_media_asset_path_returns_503_and_invalidates_gate_when_storage_drops_under_cached_check(
+    monkeypatch, tmp_path
+):
+    from backend.app.routers import media_assets
+    from backend.app.services.storage_gate import StorageGate
+
+    gate = StorageGate()
+    gate.available = True
+    gate._read_cache_key = (tmp_path, "id-1", None)
+    gate._read_cache_expires_at = 9999.0
+    monkeypatch.setattr(media_assets, "storage_gate", gate)
+    monkeypatch.setattr(settings, "storage_dir", tmp_path)
+    monkeypatch.setattr(settings, "library_paths_relative", True)
+
+    storage_state = {"available": False, "checks": 0}
+
+    def _fake_storage_available():
+        storage_state["checks"] += 1
+        return storage_state["available"]
+
+    monkeypatch.setattr(
+        "backend.app.services.library_storage.storage_available",
+        _fake_storage_available,
+    )
+
+    # Happy path: existing file with check_storage=False skips storage_available() completely.
+    existing = tmp_path / "present.webp"
+    existing.write_bytes(b"ok")
+    assert media_assets._media_asset_path("present.webp", check_storage=False) == existing
+    assert storage_state["checks"] == 0
+
+    # Missing file when storage became unavailable -> invalidates gate cache and raises 503.
+    epoch_before = gate._cache_epoch
+    with pytest.raises(HTTPException) as exc_info:
+        media_assets._media_asset_path("missing.webp", check_storage=False)
+    assert exc_info.value.status_code == 503
+    assert gate.available is False
+    assert gate._read_cache_key is None
+    assert gate._read_cache_expires_at == 0.0
+    assert gate._cache_epoch == epoch_before + 1
+
+    # Non-ValueError OSError when storage became unavailable -> invalidates gate cache and raises 503.
+    gate.available = True
+    gate._read_cache_key = (tmp_path, "id-1", None)
+    gate._read_cache_expires_at = 9999.0
+
+    def _raise_estale(_value):
+        raise OSError(errno.ESTALE, "Stale file handle")
+
+    monkeypatch.setattr(media_assets, "resolve_media_path", _raise_estale)
+    with pytest.raises(HTTPException) as exc_os_err:
+        media_assets._media_asset_path("stale.webp", check_storage=False)
+    assert exc_os_err.value.status_code == 503
+    assert gate.available is False
+    assert gate._read_cache_key is None
+    assert gate._read_cache_expires_at == 0.0
+
+    # Genuinely missing file on available storage still returns 404 without invalidating gate.
+    monkeypatch.undo()
+    gate = StorageGate()
+    gate.available = True
+    gate._read_cache_key = (tmp_path, "id-1", None)
+    gate._read_cache_expires_at = 9999.0
+    monkeypatch.setattr(media_assets, "storage_gate", gate)
+    monkeypatch.setattr(settings, "storage_dir", tmp_path)
+    monkeypatch.setattr(settings, "library_paths_relative", True)
+    monkeypatch.setattr(
+        "backend.app.services.library_storage.storage_available",
+        lambda: True,
+    )
+    with pytest.raises(HTTPException) as exc_404:
+        media_assets._media_asset_path("missing.webp", check_storage=False)
+    assert exc_404.value.status_code == 404
+    assert gate.available is True
+    assert gate._read_cache_key == (tmp_path, "id-1", None)

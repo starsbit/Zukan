@@ -465,7 +465,7 @@
                   rows="5"
                   [value]="editableOcrValue()"
                   placeholder="Leave empty to clear the override"
-                  (input)="updateOcrOverride($any($event.target).value)"
+                  (input)="onOcrOverrideInput($event)"
                 ></textarea>
               </mat-form-field>
             } @else if (media().ocr_text_override) {
@@ -594,19 +594,12 @@
           </mat-card>
         }
 
-        @if (authorFields().length > 0 || externalRefs().length > 0) {
+        @if (externalRefs().length > 0) {
           <mat-card appearance="outlined">
             <mat-card-header>
               <mat-card-title>Source</mat-card-title>
             </mat-card-header>
             <mat-card-content class="inspector-fields">
-              @for (field of authorFields(); track trackByLabel($index, field)) {
-                <div class="inspector-field">
-                  <span>{{ field.label }}</span>
-                  <strong>{{ field.value }}</strong>
-                </div>
-              }
-
               @for (ref of externalRefs(); track ref.label + ':' + ref.value) {
                 <div class="inspector-field">
                   <span>{{ ref.label }}</span>

@@ -38,10 +38,6 @@ function makeMedia(id: string, overrides: Record<string, unknown> = {}) {
   };
 }
 
-function makePage(items: ReturnType<typeof makeMedia>[], has_more = false, next_cursor: string | null = null) {
-  return { items, has_more, next_cursor, total: items.length, page_size: 20 };
-}
-
 describe('MediaService', () => {
   let service: MediaService;
   let http: HttpTestingController;
@@ -58,169 +54,71 @@ describe('MediaService', () => {
     http = TestBed.inject(HttpTestingController);
   });
 
-  afterEach(() => http.verify());
-
-  describe('load()', () => {
-    it('sets items and pagination signals from response', () => {
-      const page = makePage([makeMedia('m1'), makeMedia('m2')], true, 'cursor1');
-      page.total = 10;
-
-      service.load().subscribe();
-      http.expectOne(r => r.url === '/api/v1/media/search').flush(page);
-
-      expect(service.items()).toHaveLength(2);
-      expect(service.items()[0].id).toBe('m1');
-      expect(service.hasMore()).toBe(true);
-      expect(service.total()).toBe(10);
-      expect(service.loading()).toBe(false);
-    });
-
-    it('replaces items on subsequent load()', () => {
-      service.load().subscribe();
-      http.expectOne(r => r.url === '/api/v1/media/search').flush(makePage([makeMedia('m1')]));
-
-      service.load().subscribe();
-      http.expectOne(r => r.url === '/api/v1/media/search').flush(makePage([makeMedia('m2')]));
-
-      expect(service.items()).toHaveLength(1);
-      expect(service.items()[0].id).toBe('m2');
-    });
-
-    it('passes search params to the client', () => {
-      service.load({ tag: ['cat', 'night'], nsfw: 'include' as any }).subscribe();
-      const req = http.expectOne((r) => r.url === '/api/v1/media/search');
-      expect(req.request.params.getAll('tag')).toEqual(['cat', 'night']);
-      expect(req.request.params.get('nsfw')).toBe('include');
-      req.flush(makePage([]));
-    });
-
-    it('sets loading=false and rethrows on error', () => {
-      let err: unknown;
-      service.load().subscribe({ error: e => (err = e) });
-      http.expectOne(r => r.url === '/api/v1/media/search')
-        .flush('', { status: 500, statusText: 'Server Error' });
-
-      expect(service.loading()).toBe(false);
-      expect(err).toBeTruthy();
-    });
-  });
-
-  describe('loadMore()', () => {
-    it('appends items and uses cursor from previous page', () => {
-      service.load().subscribe();
-      http.expectOne(r => r.url === '/api/v1/media/search')
-        .flush(makePage([makeMedia('m1')], true, 'cur1'));
-
-      service.loadMore().subscribe();
-      const req = http.expectOne(r => r.url === '/api/v1/media/search');
-      expect(req.request.params.get('after')).toBe('cur1');
-      req.flush(makePage([makeMedia('m2')], false, null));
-
-      expect(service.items()).toHaveLength(2);
-      expect(service.hasMore()).toBe(false);
-    });
-
-    it('returns EMPTY when hasMore is false', () => {
-      let emitted = false;
-      service.loadMore().subscribe({ next: () => (emitted = true) });
-      http.expectNone(r => r.url === '/api/v1/media/search');
-      expect(emitted).toBe(false);
-    });
-
-    it('returns EMPTY when already loading', () => {
-      service.load().subscribe();
-      // load is now in-flight, loading=true
-      service.loadMore().subscribe();
-      // only the original load request should be pending
-      const reqs = http.match(r => r.url === '/api/v1/media/search');
-      expect(reqs).toHaveLength(1);
-      reqs[0].flush(makePage([]));
-    });
-  });
-
-  describe('reset()', () => {
-    it('clears all state', () => {
-      service.load().subscribe();
-      http.expectOne(r => r.url === '/api/v1/media/search')
-        .flush(makePage([makeMedia('m1')], true, 'c1'));
-
-      service.reset();
-
-      expect(service.items()).toHaveLength(0);
-      expect(service.hasMore()).toBe(false);
-      expect(service.total()).toBeNull();
-      expect(service.loading()).toBe(false);
-    });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    http.verify();
   });
 
   describe('update()', () => {
-    it('patches the item in the local list', () => {
-      service.load().subscribe();
-      http.expectOne(r => r.url === '/api/v1/media/search')
-        .flush(makePage([makeMedia('m1'), makeMedia('m2')]));
-
+    it('sends PATCH /api/v1/media/{id}', () => {
       const updated = { ...makeMedia('m1'), tags: ['cat'], tag_details: [], external_refs: [], entities: [], related_posts: [] };
-      service.update('m1', { tags: ['cat'] }).subscribe();
-      http.expectOne('/api/v1/media/m1').flush(updated);
-
-      expect(service.items()[0].tags).toEqual(['cat']);
-      expect(service.items()[1].id).toBe('m2');
+      let result: unknown;
+      service.update('m1', { tags: ['cat'] }).subscribe((res) => (result = res));
+      const req = http.expectOne('/api/v1/media/m1');
+      expect(req.request.method).toBe('PATCH');
+      expect(req.request.body).toEqual({ tags: ['cat'] });
+      req.flush(updated);
+      expect(result).toEqual(updated);
     });
   });
 
   describe('delete()', () => {
-    it('removes the item from the list and decrements total', () => {
-      service.load().subscribe();
-      http.expectOne(r => r.url === '/api/v1/media/search')
-        .flush({ ...makePage([makeMedia('m1'), makeMedia('m2')]), total: 2 });
-
+    it('sends DELETE /api/v1/media/{id}', () => {
       service.delete('m1').subscribe();
-      http.expectOne('/api/v1/media/m1').flush(null, { status: 204, statusText: 'No Content' });
-
-      expect(service.items()).toHaveLength(1);
-      expect(service.items()[0].id).toBe('m2');
-      expect(service.total()).toBe(1);
+      const req = http.expectOne('/api/v1/media/m1');
+      expect(req.request.method).toBe('DELETE');
+      req.flush(null, { status: 204, statusText: 'No Content' });
     });
   });
 
   describe('restore()', () => {
-    it('removes the item from the list', () => {
-      service.load().subscribe();
-      http.expectOne(r => r.url === '/api/v1/media/search')
-        .flush(makePage([makeMedia('m1')]));
-
+    it('sends POST /api/v1/media/{id}/restore', () => {
       service.restore('m1').subscribe();
-      http.expectOne('/api/v1/media/m1/restore').flush(null, { status: 204, statusText: 'No Content' });
-
-      expect(service.items()).toHaveLength(0);
+      const req = http.expectOne('/api/v1/media/m1/restore');
+      expect(req.request.method).toBe('POST');
+      req.flush(null, { status: 204, statusText: 'No Content' });
     });
   });
 
   describe('purge()', () => {
-    it('removes the item from the list', () => {
-      service.load().subscribe();
-      http.expectOne(r => r.url === '/api/v1/media/search')
-        .flush(makePage([makeMedia('m1')]));
+    it('sends DELETE /api/v1/media/{id}/purge and evicts cached blob URLs', () => {
+      vi.spyOn(URL, 'createObjectURL')
+        .mockReturnValueOnce('blob:thumb-m1')
+        .mockReturnValueOnce('blob:file-m1');
+      const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+      service.getThumbnailUrl('m1').subscribe();
+      http.expectOne('/api/v1/media/m1/thumbnail').flush(new Blob(['thumb']));
+      service.getCachedFileUrl('m1').subscribe();
+      http.expectOne('/api/v1/media/m1/file').flush(new Blob(['file']));
 
       service.purge('m1').subscribe();
-      http.expectOne('/api/v1/media/m1/purge').flush(null, { status: 204, statusText: 'No Content' });
+      const req = http.expectOne('/api/v1/media/m1/purge');
+      expect(req.request.method).toBe('DELETE');
+      req.flush(null, { status: 204, statusText: 'No Content' });
 
-      expect(service.items()).toHaveLength(0);
+      expect(revoke).toHaveBeenCalledWith('blob:thumb-m1');
+      expect(revoke).toHaveBeenCalledWith('blob:file-m1');
     });
   });
 
   describe('batchDelete()', () => {
-    it('removes all matched items and adjusts total', () => {
-      service.load().subscribe();
-      http.expectOne(r => r.url === '/api/v1/media/search')
-        .flush({ ...makePage([makeMedia('m1'), makeMedia('m2'), makeMedia('m3')]), total: 3 });
-
+    it('sends POST /api/v1/media/actions/delete', () => {
       service.batchDelete(['m1', 'm3']).subscribe();
-      http.expectOne('/api/v1/media/actions/delete').flush({ processed: 2, skipped: 0 });
-
-      expect(service.items()).toHaveLength(1);
-      expect(service.items()[0].id).toBe('m2');
-      expect(service.total()).toBe(1);
+      const req = http.expectOne('/api/v1/media/actions/delete');
+      expect(req.request.method).toBe('POST');
+      expect(req.request.body).toEqual({ media_ids: ['m1', 'm3'] });
+      req.flush({ processed: 2, skipped: 0 });
     });
   });
 
@@ -236,30 +134,25 @@ describe('MediaService', () => {
   });
 
   describe('batchPurge()', () => {
-    it('removes all matched items', () => {
-      service.load().subscribe();
-      http.expectOne(r => r.url === '/api/v1/media/search')
-        .flush(makePage([makeMedia('m1'), makeMedia('m2')]));
+    it('sends POST /api/v1/media/actions/purge and evicts cached file URLs', () => {
+      vi.spyOn(URL, 'createObjectURL')
+        .mockReturnValueOnce('blob:file-m1')
+        .mockReturnValueOnce('blob:file-m2');
+      const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+      service.getCachedFileUrl('m1').subscribe();
+      http.expectOne('/api/v1/media/m1/file').flush(new Blob(['img1']));
+      service.getCachedFileUrl('m2').subscribe();
+      http.expectOne('/api/v1/media/m2/file').flush(new Blob(['img2']));
 
       service.batchPurge(['m1', 'm2']).subscribe();
-      http.expectOne('/api/v1/media/actions/purge').flush({ processed: 2, skipped: 0 });
+      const req = http.expectOne('/api/v1/media/actions/purge');
+      expect(req.request.method).toBe('POST');
+      expect(req.request.body).toEqual({ media_ids: ['m1', 'm2'] });
+      req.flush({ processed: 2, skipped: 0 });
 
-      expect(service.items()).toHaveLength(0);
-    });
-  });
-
-  describe('batchFavorite()', () => {
-    it('updates is_favorited on matched items', () => {
-      service.load().subscribe();
-      http.expectOne(r => r.url === '/api/v1/media/search')
-        .flush(makePage([makeMedia('m1'), makeMedia('m2'), makeMedia('m3')]));
-
-      service.batchFavorite(['m1', 'm3'], true).subscribe();
-      http.expectOne('/api/v1/media').flush({ processed: 2, skipped: 0 });
-
-      expect(service.items()[0].is_favorited).toBe(true);
-      expect(service.items()[1].is_favorited).toBe(false);
-      expect(service.items()[2].is_favorited).toBe(true);
+      expect(revoke).toHaveBeenCalledWith('blob:file-m1');
+      expect(revoke).toHaveBeenCalledWith('blob:file-m2');
     });
   });
 
@@ -386,6 +279,88 @@ describe('MediaService', () => {
         .flush(new Blob(['img'], { type: 'image/jpeg' }));
 
       expect(result).toBe(mockUrl);
+    });
+  });
+
+  describe('getCachedFileUrl()', () => {
+    it('caches file blob URLs and deduplicates concurrent requests', () => {
+      vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:http://localhost/file-m1');
+
+      let first: string | undefined;
+      let second: string | undefined;
+      service.getCachedFileUrl('m1').subscribe((url) => (first = url));
+      service.getCachedFileUrl('m1').subscribe((url) => (second = url));
+
+      const requests = http.match('/api/v1/media/m1/file');
+      expect(requests).toHaveLength(1);
+      requests[0].flush(new Blob(['data'], { type: 'image/jpeg' }));
+
+      expect(first).toBe('blob:http://localhost/file-m1');
+      expect(second).toBe('blob:http://localhost/file-m1');
+
+      let cached: string | undefined;
+      service.getCachedFileUrl('m1').subscribe((url) => (cached = url));
+      http.expectNone('/api/v1/media/m1/file');
+      expect(cached).toBe('blob:http://localhost/file-m1');
+    });
+
+    it('evicts the least-recently-used file URL beyond 120 entries and revokes on destroy', () => {
+      let seq = 0;
+      vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:file-${++seq}`);
+      const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+      for (let i = 1; i <= 121; i += 1) {
+        service.getCachedFileUrl(`m${i}`).subscribe();
+        http.expectOne(`/api/v1/media/m${i}/file`).flush(new Blob(['data']));
+      }
+
+      expect(revoke).toHaveBeenCalledTimes(1);
+      expect(revoke).toHaveBeenCalledWith('blob:file-1');
+
+      service.ngOnDestroy();
+      expect(revoke).toHaveBeenCalledTimes(121);
+    });
+
+    it('keeps pinned cached file URLs alive across >120 overflow until released', () => {
+      let seq = 0;
+      vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:file-${++seq}`);
+      const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+      let pinnedUrl: string | undefined;
+      service.getCachedFileUrl('m1').subscribe((url) => (pinnedUrl = url));
+      http.expectOne('/api/v1/media/m1/file').flush(new Blob(['data']));
+      expect(pinnedUrl).toBe('blob:file-1');
+      service.retainCachedFileUrl(pinnedUrl!);
+
+      for (let i = 2; i <= 122; i += 1) {
+        service.getCachedFileUrl(`m${i}`).subscribe();
+        http.expectOne(`/api/v1/media/m${i}/file`).flush(new Blob(['data']));
+      }
+
+      expect(revoke).toHaveBeenCalledTimes(1);
+      expect(revoke).toHaveBeenCalledWith('blob:file-2');
+      expect(revoke).not.toHaveBeenCalledWith('blob:file-1');
+
+      service.releaseCachedFileUrl('blob:file-1');
+      expect(revoke).toHaveBeenCalledWith('blob:file-1');
+    });
+
+    it('invalidateCachedFileUrl evicts the cached entry and triggers a fresh fetch next time', () => {
+      vi.spyOn(URL, 'createObjectURL')
+        .mockReturnValueOnce('blob:file-old')
+        .mockReturnValueOnce('blob:file-new');
+      const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+      service.getCachedFileUrl('m1').subscribe();
+      http.expectOne('/api/v1/media/m1/file').flush(new Blob(['old']));
+
+      service.invalidateCachedFileUrl('m1');
+      expect(revoke).toHaveBeenCalledWith('blob:file-old');
+
+      let refreshedUrl: string | undefined;
+      service.getCachedFileUrl('m1').subscribe((url) => (refreshedUrl = url));
+      http.expectOne('/api/v1/media/m1/file').flush(new Blob(['new']));
+      expect(refreshedUrl).toBe('blob:file-new');
     });
   });
 

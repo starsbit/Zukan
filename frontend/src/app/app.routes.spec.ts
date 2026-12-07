@@ -77,4 +77,13 @@ describe('routes', () => {
 
     expect(wildcardRoute?.redirectTo).toBe('');
   });
+
+  it('lazy-loads all page route components', () => {
+    const pageRoutes = routes.filter((route) => route.redirectTo === undefined);
+    expect(pageRoutes.length).toBeGreaterThanOrEqual(9);
+    for (const route of pageRoutes) {
+      expect(route.component).toBeUndefined();
+      expect(typeof route.loadComponent).toBe('function');
+    }
+  });
 });

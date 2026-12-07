@@ -64,7 +64,7 @@ describe('AlbumThumbnailDialogComponent', () => {
           },
         },
         { provide: MatDialogRef, useValue: dialogRef },
-        { provide: MediaService, useValue: { getThumbnailUrl: vi.fn(() => of('blob:thumb')), getPosterUrl: vi.fn(), getFileUrl: vi.fn() } },
+        { provide: MediaService, useValue: { getThumbnailUrl: vi.fn(() => of('blob:thumb')), getPosterUrl: vi.fn(() => of('blob:poster')), getFileUrl: vi.fn(() => of('blob:file')) } },
         {
           provide: MAT_DIALOG_DATA,
           useValue: {
@@ -107,7 +107,7 @@ describe('AlbumThumbnailDialogComponent', () => {
           },
         },
         { provide: MatDialogRef, useValue: dialogRef },
-        { provide: MediaService, useValue: { getThumbnailUrl: vi.fn(() => of('blob:thumb')), getPosterUrl: vi.fn(), getFileUrl: vi.fn() } },
+        { provide: MediaService, useValue: { getThumbnailUrl: vi.fn(() => of('blob:thumb')), getPosterUrl: vi.fn(() => of('blob:poster')), getFileUrl: vi.fn(() => of('blob:file')) } },
         {
           provide: MAT_DIALOG_DATA,
           useValue: {

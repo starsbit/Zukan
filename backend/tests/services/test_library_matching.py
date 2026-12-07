@@ -1,4 +1,5 @@
 from __future__ import annotations
+import threading
 import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -532,3 +533,133 @@ async def test_tag_media_skips_library_enrichment_when_disabled(fake_db, media):
         await service.tag_media(media.id)
     store_fn.assert_awaited_once()
     enrichment.enrich_media.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_library_enrichment_skips_backfill_when_disabled(fake_db, user):
+    target = make_media(user.id, "target.webp")
+    target.media_tags = []
+    service = MediaLibraryEnrichmentService(fake_db)
+    service._load_media = AsyncMock(return_value=target)
+    service._load_exact_matches = AsyncMock(return_value=[])
+    service._load_media_by_ids = AsyncMock(return_value=[])
+    service._embeddings.ensure_for_media = AsyncMock()
+    service._embeddings.backfill_library_embeddings = AsyncMock()
+    service._embedding_repo.get_by_media_id = AsyncMock(return_value=None)
+    service._load_character_feedback_stats = AsyncMock(return_value={})
+    service._score_character_prototypes = AsyncMock(
+        return_value={
+            "auto_names": [],
+            "confidence": None,
+            "suggestions": [],
+            "metadata": {"reason": "no_target_embedding"},
+        }
+    )
+    service._infer_series_from_character_contexts = AsyncMock(
+        return_value=service._empty_series_decision("no_character_context")
+    )
+
+    await service.enrich_media(target.id, apply=False, backfill_missing=False)
+
+    service._embeddings.ensure_for_media.assert_awaited_once_with(target)
+    service._embeddings.backfill_library_embeddings.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_library_enrichment_skips_histogram_warmup_when_no_candidates(fake_db, user):
+    target = make_media(user.id, "target.webp")
+    target.media_tags = []
+    service = MediaLibraryEnrichmentService(fake_db)
+    service._load_media = AsyncMock(return_value=target)
+    service._load_exact_matches = AsyncMock(return_value=[])
+    service._load_media_by_ids = AsyncMock(return_value=[])
+    service._embeddings.ensure_for_media = AsyncMock()
+    service._embeddings.backfill_library_embeddings = AsyncMock()
+    service._embedding_repo.get_by_media_id = AsyncMock(return_value=None)
+    service._load_character_feedback_stats = AsyncMock(return_value={})
+    service._build_character_prototypes = AsyncMock(return_value=[])
+    service._infer_series_from_character_contexts = AsyncMock(
+        return_value=service._empty_series_decision("no_character_context")
+    )
+    service._warm_color_histograms = AsyncMock()
+
+    await service.enrich_media(target.id, apply=False, backfill_missing=False)
+    service._warm_color_histograms.assert_not_awaited()
+
+    batch_target = make_media(user.id, "batch.webp")
+    batch_target.media_tags = []
+    service._load_media_by_ids_for_user = AsyncMock(return_value=[batch_target])
+    service._embedding_repo.get_current_by_media_ids = AsyncMock(return_value={})
+    service._embedding_repo.nearest_neighbors_for_media_ids = AsyncMock(return_value={})
+    service._load_exact_matches_for_targets = AsyncMock(return_value={})
+    service._rejected_suggestion_keys_for_media = AsyncMock(return_value={})
+
+    await service.enrich_media_batch([batch_target], apply=False)
+    service._warm_color_histograms.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_library_enrichment_never_stats_disk_on_event_loop(fake_db, user, monkeypatch):
+    event_loop_thread = threading.current_thread()
+    worker_calls = 0
+
+    def _guard_first_existing_path(media):
+        nonlocal worker_calls
+        assert threading.current_thread() is not event_loop_thread
+        worker_calls += 1
+        return None
+
+    monkeypatch.setattr(
+        "backend.app.services.hybrid_similarity.first_existing_media_image_path",
+        _guard_first_existing_path,
+    )
+
+    target = make_media(user.id, "target.webp")
+    target.media_tags = []
+    neighbor = make_media(
+        user.id,
+        "neighbor.webp",
+        character_names=[("Saber", "manual")],
+        series_names=[("Fate/stay night", "manual")],
+    )
+    neighbor.media_tags = []
+    proto_media = make_media(user.id, "proto.webp", character_names=[("Saber", "manual")])
+    proto_media.media_tags = []
+
+    service = MediaLibraryEnrichmentService(fake_db)
+    service._load_media = AsyncMock(return_value=target)
+    service._load_exact_matches = AsyncMock(return_value=[])
+    service._load_media_by_ids = AsyncMock(return_value=[neighbor])
+    service._embeddings.ensure_for_media = AsyncMock()
+    service._embeddings.backfill_library_embeddings = AsyncMock(return_value=0)
+    service._embedding_repo.get_by_media_id = AsyncMock(return_value=SimpleNamespace(embedding=[1.0, 0.0]))
+    service._embedding_repo.nearest_neighbors = AsyncMock(
+        return_value=[MediaNeighbor(media_id=neighbor.id, similarity=0.95)]
+    )
+    service._load_character_feedback_stats = AsyncMock(return_value={})
+    service._rejected_suggestion_keys = AsyncMock(return_value=set())
+    fake_db.execute = AsyncMock(
+        return_value=RowResult(
+            [SimpleNamespace(name="Saber", entity_id=uuid.uuid4(), Media=proto_media, embedding=[1.0, 0.0])]
+        )
+    )
+
+    await service.enrich_media(target.id, apply=False, backfill_missing=False)
+    assert worker_calls >= 3
+
+    worker_calls = 0
+    service._load_media_by_ids_for_user = AsyncMock(return_value=[target])
+    service._embedding_repo.get_current_by_media_ids = AsyncMock(
+        return_value={target.id: SimpleNamespace(embedding=[1.0, 0.0])}
+    )
+    service._embedding_repo.nearest_neighbors_for_media_ids = AsyncMock(
+        return_value={target.id: [MediaNeighbor(media_id=neighbor.id, similarity=0.95)]}
+    )
+    service._load_exact_matches_for_targets = AsyncMock(return_value={})
+    service._rejected_suggestion_keys_for_media = AsyncMock(return_value={})
+    service._infer_series_from_character_contexts = AsyncMock(
+        return_value={target.id: service._empty_series_decision("no_character_context")}
+    )
+
+    await service.enrich_media_batch([target], apply=False)
+    assert worker_calls >= 3

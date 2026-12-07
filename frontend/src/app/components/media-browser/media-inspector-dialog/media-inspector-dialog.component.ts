@@ -256,7 +256,6 @@ export class MediaInspectorDialogComponent {
       (field) => field.value,
     );
   });
-  readonly authorFields = computed<InspectorField[]>(() => []);
   readonly characters = computed(() => this.entityDisplayItems(MediaEntityType.CHARACTER));
   readonly series = computed(() => this.entityDisplayItems(MediaEntityType.SERIES));
   readonly externalRefs = computed(() =>
@@ -618,6 +617,14 @@ export class MediaInspectorDialogComponent {
       seriesNames: draft.seriesNames.filter((value) => value !== seriesName),
     }));
     this.refreshSuggestionFilters();
+  }
+
+  onOcrOverrideInput(event: Event): void {
+    const target = event.target as HTMLTextAreaElement | null;
+    if (!target) {
+      return;
+    }
+    this.updateOcrOverride(target.value);
   }
 
   updateOcrOverride(value: string): void {

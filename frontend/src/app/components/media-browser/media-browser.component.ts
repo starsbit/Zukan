@@ -52,38 +52,23 @@ import {
 import { MediaSearchParams } from '../../services/web/media-client.service';
 import { MediaService } from '../../services/media.service';
 import { MediaNavigator, parseMediaUrl } from '../../services/media-navigator.service';
+import {
+  JustifiedDayGroup,
+  JustifiedMonthGroup,
+  MonthMetric,
+  buildSkeletonDayGroup,
+  clampNumber,
+  estimateBucketHeight,
+  estimateMonthGroupHeight,
+  gridGap,
+  justifyRows,
+  preferredRowHeight,
+} from '../../utils/justified-layout.utils';
 
 interface LayerOpenPoint {
   mediaId: string;
   query: string;
   viewportTop: number | null;
-}
-
-interface JustifiedRowItem {
-  media: MediaRead | null;
-  width: number;
-  height: number;
-}
-
-interface JustifiedRow {
-  items: JustifiedRowItem[];
-  height: number;
-}
-
-interface JustifiedDayGroup {
-  date: string;
-  label: string;
-  itemCount: number;
-  rows: JustifiedRow[];
-  isSkeleton: boolean;
-}
-
-interface JustifiedMonthGroup {
-  year: number;
-  month: number;
-  label: string;
-  days: JustifiedDayGroup[];
-  skeletonHeight?: number | null;
 }
 
 interface ScrollAnchor {
@@ -94,33 +79,12 @@ interface ScrollAnchor {
   scrollY: number;
 }
 
-interface MonthMetric {
-  key: string;
-  year: number;
-  month: number;
-  offset: number;
-  height: number;
-}
-
-const DESKTOP_GRID_GAP = 16;
-const MOBILE_GRID_GAP = 12;
-const MIN_ROW_HEIGHT = 120;
-const MIN_ROW_HEIGHT_COMPACT = 132;
-const MAX_ROW_HEIGHT = 320;
-const MAX_ROW_HEIGHT_COMPACT = 260;
-const DEFAULT_ROW_HEIGHT = 240;
-const COMPACT_ROW_HEIGHT = 168;
 const WIDTH_FALLBACK = 1200;
-const SKELETON_ASPECT_RATIO = 4 / 3;
 const VIRTUAL_OVERSCAN_PX = 1400;
-const SKELETON_RENDER_LIMIT = 240;
 const HIGHLIGHT_DURATION_MS = 1600;
 const REVEAL_MAX_FRAMES = 60;
 const MIN_ESTIMATE_SCALE = 0.5;
 const MAX_ESTIMATE_SCALE = 3;
-const DAY_HEADER_ESTIMATE = 42;
-const DAY_SECTION_MARGIN = 28;
-const MONTH_SECTION_MARGIN = 40;
 
 @Component({
   selector: 'zukan-media-browser',
@@ -224,6 +188,7 @@ export class MediaBrowserComponent {
   private resizeObserver?: ResizeObserver;
   private resizeDebounceTimer?: ReturnType<typeof setTimeout>;
   private removeContentScrollListener?: () => void;
+  private scrollFrameId: number | null = null;
   private metricsFrameId: number | null = null;
   private frameId: number | null = null;
   private pendingJumpRetryTimer?: ReturnType<typeof setTimeout>;
@@ -235,6 +200,7 @@ export class MediaBrowserComponent {
   private readonly measuredMonthHeights = signal<Record<string, number>>({});
   private readonly estimateScale = signal(1);
   private scrollAnchor: ScrollAnchor | null = null;
+  private anchorRestorePending = false;
   private previousMetrics: MonthMetric[] = [];
   private pendingScrollShift = 0;
   private highlightTimer?: ReturnType<typeof setTimeout>;
@@ -264,6 +230,9 @@ export class MediaBrowserComponent {
       this.timeline();
       this.loading();
       untracked(() => {
+        if (this.scrollAnchor || this.pendingScrollShift !== 0) {
+          this.anchorRestorePending = true;
+        }
         this.tryResolvePendingJump();
         this.scheduleLayoutSync();
         this.ensureRenderedMonthsLoaded();
@@ -275,7 +244,15 @@ export class MediaBrowserComponent {
       untracked(() => this.compensateMetricShift(metrics));
     });
 
-    afterEveryRender({ write: () => this.restoreScrollAnchor() });
+    afterEveryRender({
+      write: () => {
+        if (!this.anchorRestorePending) {
+          return;
+        }
+        this.anchorRestorePending = false;
+        this.restoreScrollAnchor();
+      },
+    });
 
     this.router.events.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((event) => {
       if (event instanceof NavigationEnd) {
@@ -295,6 +272,10 @@ export class MediaBrowserComponent {
     this.resizeObserver?.disconnect();
     this.removeContentScrollListener?.();
     clearTimeout(this.resizeDebounceTimer);
+    if (this.scrollFrameId != null) {
+      cancelAnimationFrame(this.scrollFrameId);
+      this.scrollFrameId = null;
+    }
     if (this.metricsFrameId != null) {
       cancelAnimationFrame(this.metricsFrameId);
     }
@@ -674,6 +655,8 @@ export class MediaBrowserComponent {
         if (nextWidth === this.contentWidth()) {
           return;
         }
+        this.recordScrollAnchor();
+        this.anchorRestorePending = true;
         this.contentWidth.set(nextWidth);
         this.measuredMonthHeights.set({});
         this.scheduleLayoutSync();
@@ -870,19 +853,36 @@ export class MediaBrowserComponent {
     }
 
     this.zone.runOutsideAngular(() => {
-      const onScroll = () => {
+      let frameScheduled = false;
+      const flushScroll = () => {
+        frameScheduled = false;
+        this.scrollFrameId = null;
         this.scrollTop.set(this.readLocalScrollTop());
         this.viewportHeight.set(this.readViewportHeight());
-        this.recordScrollAnchor();
-        this.scheduleActiveSectionSync();
+        this.syncActiveSection();
         this.ensureRenderedMonthsLoaded();
       };
-      onScroll();
+      const onScroll = () => {
+        if (frameScheduled) {
+          return;
+        }
+        frameScheduled = true;
+        const id = requestAnimationFrame(flushScroll);
+        if (frameScheduled) {
+          this.scrollFrameId = id;
+        }
+      };
+      flushScroll();
       window.addEventListener('scroll', onScroll, { passive: true });
       window.addEventListener('resize', onScroll, { passive: true });
       this.removeContentScrollListener = () => {
         window.removeEventListener('scroll', onScroll);
         window.removeEventListener('resize', onScroll);
+        frameScheduled = false;
+        if (this.scrollFrameId != null) {
+          cancelAnimationFrame(this.scrollFrameId);
+          this.scrollFrameId = null;
+        }
         this.removeContentScrollListener = undefined;
       };
     });
@@ -957,6 +957,7 @@ export class MediaBrowserComponent {
     }
     if (shift > 0 || typeof window === 'undefined') {
       this.pendingScrollShift += shift;
+      this.anchorRestorePending = true;
       return;
     }
 
@@ -990,8 +991,8 @@ export class MediaBrowserComponent {
 
   private updateEstimateScale(heights: Record<string, number>, loadedCounts: Map<string, number>): void {
     const contentWidth = this.contentWidth();
-    const rowHeight = this.preferredRowHeight(contentWidth);
-    const gap = this.gridGap(contentWidth);
+    const rowHeight = preferredRowHeight(contentWidth);
+    const gap = gridGap(contentWidth);
     let measuredSum = 0;
     let estimatedSum = 0;
     for (const bucket of this.timeline()) {
@@ -1001,14 +1002,14 @@ export class MediaBrowserComponent {
         continue;
       }
       measuredSum += height;
-      estimatedSum += this.estimateBucketHeight(bucket, contentWidth, rowHeight, gap);
+      estimatedSum += estimateBucketHeight(bucket, contentWidth, rowHeight, gap);
     }
 
     if (estimatedSum <= 0) {
       return;
     }
 
-    const next = this.clamp(measuredSum / estimatedSum, MIN_ESTIMATE_SCALE, MAX_ESTIMATE_SCALE);
+    const next = clampNumber(measuredSum / estimatedSum, MIN_ESTIMATE_SCALE, MAX_ESTIMATE_SCALE);
     if (Math.abs(next - this.estimateScale()) / this.estimateScale() > 0.02) {
       this.estimateScale.set(next);
     }
@@ -1100,7 +1101,7 @@ export class MediaBrowserComponent {
     const totalHeight = this.totalVirtualHeight();
     const maxScrollTop = this.maxScrollTop();
     const totalCount = buckets.reduce((sum, bucket) => sum + Math.max(bucket.count, 0), 0);
-    const clamped = this.clamp(progress, 0, 1);
+    const clamped = clampNumber(progress, 0, 1);
     if (metrics.length !== buckets.length || totalCount <= 0 || totalHeight <= 0) {
       return clamped * maxScrollTop;
     }
@@ -1115,7 +1116,7 @@ export class MediaBrowserComponent {
     for (let index = 0; index < metrics.length; index += 1) {
       const count = Math.max(buckets[index]!.count, 0);
       if (targetCount <= cumulative + count || index === metrics.length - 1) {
-        const fraction = count > 0 ? this.clamp((targetCount - cumulative) / count, 0, 1) : 0;
+        const fraction = count > 0 ? clampNumber((targetCount - cumulative) / count, 0, 1) : 0;
         y = metrics[index]!.offset + fraction * metrics[index]!.height;
         break;
       }
@@ -1135,7 +1136,7 @@ export class MediaBrowserComponent {
       return 0;
     }
     if (metrics.length !== buckets.length || totalCount <= 0 || totalHeight <= 0) {
-      return this.clamp(localTop / maxScrollTop, 0, 1);
+      return clampNumber(localTop / maxScrollTop, 0, 1);
     }
 
     if (localTop >= maxScrollTop - 1) {
@@ -1152,8 +1153,8 @@ export class MediaBrowserComponent {
     for (let index = 0; index < metrics.length; index += 1) {
       const count = Math.max(buckets[index]!.count, 0);
       if (metrics[index]!.key === metric.key) {
-        const fraction = metric.height > 0 ? this.clamp((y - metric.offset) / metric.height, 0, 1) : 0;
-        return this.clamp((cumulative + fraction * count) / totalCount, 0, 1);
+        const fraction = metric.height > 0 ? clampNumber((y - metric.offset) / metric.height, 0, 1) : 0;
+        return clampNumber((cumulative + fraction * count) / totalCount, 0, 1);
       }
       cumulative += count;
     }
@@ -1308,17 +1309,17 @@ export class MediaBrowserComponent {
 
   private buildVirtualMonthGroups(): JustifiedMonthGroup[] {
     if (this.timeline().length === 0) {
-      return this.buildJustifiedMonthGroups();
+      return this.justifiedMonthGroups();
     }
 
     const metricsByKey = new Map(this.renderedMonthMetrics().map((metric) => [metric.key, metric] as const));
     const rendered = new Set(metricsByKey.keys());
     const loadedGroups = new Map(
-      this.buildJustifiedMonthGroups().map((group) => [this.monthKey(group.year, group.month), group] as const),
+      this.justifiedMonthGroups().map((group) => [this.monthKey(group.year, group.month), group] as const),
     );
     const contentWidth = this.contentWidth();
-    const rowHeight = this.preferredRowHeight(contentWidth);
-    const gap = this.gridGap(contentWidth);
+    const rowHeight = preferredRowHeight(contentWidth);
+    const gap = gridGap(contentWidth);
     const result: JustifiedMonthGroup[] = [];
 
     for (const bucket of this.timeline()) {
@@ -1338,7 +1339,15 @@ export class MediaBrowserComponent {
             days: [
               ...loaded.days,
               {
-                ...this.buildSkeletonGroup({ ...bucket, count: remaining }, contentWidth, rowHeight, gap, metric?.height ?? null),
+                ...buildSkeletonDayGroup(
+                  { ...bucket, count: remaining },
+                  contentWidth,
+                  rowHeight,
+                  gap,
+                  key,
+                  this.formatMonthLabel(bucket.year, bucket.month),
+                  metric?.height ?? null,
+                ),
                 date: `${key}-more`,
                 label: 'Loading more…',
               },
@@ -1352,11 +1361,12 @@ export class MediaBrowserComponent {
       }
 
       const skeletonHeight = metricsByKey.get(key)?.height ?? null;
+      const monthLabel = this.formatMonthLabel(bucket.year, bucket.month);
       result.push({
         year: bucket.year,
         month: bucket.month,
-        label: this.formatMonthLabel(bucket.year, bucket.month),
-        days: [this.buildSkeletonGroup(bucket, contentWidth, rowHeight, gap, skeletonHeight)],
+        label: monthLabel,
+        days: [buildSkeletonDayGroup(bucket, contentWidth, rowHeight, gap, key, monthLabel, skeletonHeight)],
         skeletonHeight,
       });
     }
@@ -1368,15 +1378,15 @@ export class MediaBrowserComponent {
     const buckets = this.timeline();
     const measured = this.measuredMonthHeights();
     const contentWidth = this.contentWidth();
-    const rowHeight = this.preferredRowHeight(contentWidth);
-    const gap = this.gridGap(contentWidth);
+    const rowHeight = preferredRowHeight(contentWidth);
+    const gap = gridGap(contentWidth);
 
     if (buckets.length === 0) {
-      const groups = this.buildJustifiedMonthGroups();
+      const groups = this.justifiedMonthGroups();
       let offset = 0;
       return groups.map((group) => {
         const key = this.monthKey(group.year, group.month);
-        const height = measured[key] ?? this.estimateMonthGroupHeight(group);
+        const height = measured[key] ?? estimateMonthGroupHeight(group, contentWidth);
         const metric = { key, year: group.year, month: group.month, offset, height };
         offset += height;
         return metric;
@@ -1384,7 +1394,7 @@ export class MediaBrowserComponent {
     }
 
     const groups = new Map(
-      this.buildJustifiedMonthGroups()
+      this.justifiedMonthGroups()
         .filter((group) => group.days.some((day) => !day.isSkeleton))
         .map((group) => [this.monthKey(group.year, group.month), group] as const),
     );
@@ -1396,11 +1406,11 @@ export class MediaBrowserComponent {
       const group = groups.get(key);
       const loaded = loadedCounts.get(key) ?? 0;
       const groupHeight = group && loaded > 0
-        ? this.estimateMonthGroupHeight(group) * Math.max(bucket.count / loaded, 1)
+        ? estimateMonthGroupHeight(group, contentWidth) * Math.max(bucket.count / loaded, 1)
         : null;
       const height = measured[key]
         ?? groupHeight
-        ?? this.estimateBucketHeight(bucket, contentWidth, rowHeight, gap) * scale;
+        ?? estimateBucketHeight(bucket, contentWidth, rowHeight, gap) * scale;
       const metric = { key, year: bucket.year, month: bucket.month, offset, height };
       offset += height;
       return metric;
@@ -1423,8 +1433,8 @@ export class MediaBrowserComponent {
 
   private buildJustifiedMonthGroups(): JustifiedMonthGroup[] {
     const contentWidth = this.contentWidth();
-    const rowHeight = this.preferredRowHeight(contentWidth);
-    const gap = this.gridGap(contentWidth);
+    const rowHeight = preferredRowHeight(contentWidth);
+    const gap = gridGap(contentWidth);
 
     const realGroupsByMonth = new Map<string, DayGroup[]>();
     for (const group of this.dayGroups()) {
@@ -1457,7 +1467,7 @@ export class MediaBrowserComponent {
           date: group.date,
           label: group.label,
           itemCount: group.items.length,
-          rows: this.justifyRows(group.items, contentWidth, rowHeight, gap),
+          rows: justifyRows(group.items, contentWidth, rowHeight, gap),
           isSkeleton: false,
         });
       }
@@ -1467,10 +1477,11 @@ export class MediaBrowserComponent {
     const result: JustifiedMonthGroup[] = [];
     for (const bucket of this.timeline()) {
       const key = this.monthKey(bucket.year, bucket.month);
+      const monthLabel = this.formatMonthLabel(bucket.year, bucket.month);
       const monthGroup: JustifiedMonthGroup = {
         year: bucket.year,
         month: bucket.month,
-        label: this.formatMonthLabel(bucket.year, bucket.month),
+        label: monthLabel,
         days: [],
       };
 
@@ -1480,12 +1491,12 @@ export class MediaBrowserComponent {
             date: group.date,
             label: group.label,
             itemCount: group.items.length,
-            rows: this.justifyRows(group.items, contentWidth, rowHeight, gap),
+            rows: justifyRows(group.items, contentWidth, rowHeight, gap),
             isSkeleton: false,
           });
         }
       } else if (this.loading() || this.galleryStore.hasMore()) {
-        monthGroup.days.push(this.buildSkeletonGroup(bucket, contentWidth, rowHeight, gap));
+        monthGroup.days.push(buildSkeletonDayGroup(bucket, contentWidth, rowHeight, gap, key, monthLabel));
       }
 
       if (monthGroup.days.length > 0) {
@@ -1495,162 +1506,10 @@ export class MediaBrowserComponent {
     return result;
   }
 
-  private buildSkeletonGroup(
-    bucket: TimelineBucket,
-    contentWidth: number,
-    rowHeight: number,
-    gap: number,
-    fillHeight: number | null = null,
-  ): JustifiedDayGroup {
-    const itemsPerRow = Math.max(
-      1,
-      Math.floor((contentWidth + gap) / (rowHeight * SKELETON_ASPECT_RATIO + gap)),
-    );
-    const rowsToFill = fillHeight ? Math.ceil(fillHeight / (rowHeight + gap)) : Infinity;
-    const count = Math.min(bucket.count, SKELETON_RENDER_LIMIT, rowsToFill * itemsPerRow);
-    return {
-      date: this.monthKey(bucket.year, bucket.month),
-      label: this.formatMonthLabel(bucket.year, bucket.month),
-      itemCount: bucket.count,
-      rows: this.justifySkeletonRows(count, contentWidth, rowHeight, gap),
-      isSkeleton: true,
-    };
-  }
-
-  private justifySkeletonRows(
-    count: number,
-    contentWidth: number,
-    targetRowHeight: number,
-    gap: number,
-  ): JustifiedRow[] {
-    const rows: JustifiedRow[] = [];
-    let remaining = count;
-    const minH = contentWidth < 1024 ? MIN_ROW_HEIGHT_COMPACT : MIN_ROW_HEIGHT;
-    const maxH = contentWidth < 1024 ? MAX_ROW_HEIGHT_COMPACT : MAX_ROW_HEIGHT;
-
-    while (remaining > 0) {
-      const itemsPerRow = Math.max(
-        1,
-        Math.floor((contentWidth + gap) / (targetRowHeight * SKELETON_ASPECT_RATIO + gap)),
-      );
-      const batch = Math.min(itemsPerRow, remaining);
-      const gapWidth = gap * Math.max(batch - 1, 0);
-      const naturalH = (contentWidth - gapWidth) / (batch * SKELETON_ASPECT_RATIO);
-      const isFullRow = batch === itemsPerRow && remaining > batch;
-      const rowH = isFullRow ? this.clamp(naturalH, minH, maxH) : Math.min(targetRowHeight, maxH);
-      const baseW = rowH * SKELETON_ASPECT_RATIO;
-      const items: JustifiedRowItem[] = Array.from({ length: batch }, () => ({
-        media: null,
-        width: baseW,
-        height: rowH,
-      }));
-      if (isFullRow) {
-        const totalW = items.reduce((s, item) => s + item.width, 0);
-        const scale = (contentWidth - gapWidth) / totalW;
-        for (const item of items) {
-          item.width *= scale;
-        }
-      }
-      rows.push({ height: rowH, items });
-      remaining -= batch;
-    }
-    return rows;
-  }
-
   private formatMonthLabel(year: number, month: number): string {
     return MediaBrowserComponent.MONTH_FORMAT.format(
       new Date(`${year}-${String(month).padStart(2, '0')}-01T00:00:00Z`),
     );
-  }
-
-  private justifyRows(
-    items: MediaRead[],
-    contentWidth: number,
-    targetRowHeight: number,
-    gap: number,
-  ): JustifiedRow[] {
-    const rows: JustifiedRow[] = [];
-    let rowItems: MediaRead[] = [];
-    let aspectSum = 0;
-    const minRowHeight = contentWidth < 1024 ? MIN_ROW_HEIGHT_COMPACT : MIN_ROW_HEIGHT;
-    const maxRowHeight = contentWidth < 1024 ? MAX_ROW_HEIGHT_COMPACT : MAX_ROW_HEIGHT;
-
-    const pushRow = (justify: boolean): void => {
-      if (rowItems.length === 0) {
-        return;
-      }
-
-      const gapWidth = gap * Math.max(rowItems.length - 1, 0);
-      const naturalHeight = (contentWidth - gapWidth) / Math.max(aspectSum, 0.1);
-      const rowHeight = justify
-        ? this.clamp(naturalHeight, minRowHeight, maxRowHeight)
-        : Math.min(targetRowHeight, maxRowHeight);
-
-      const widths = rowItems.map((item) => rowHeight * this.aspectRatioFor(item));
-      if (justify) {
-        const totalWidth = widths.reduce((sum, width) => sum + width, 0);
-        const scale = totalWidth > 0 ? (contentWidth - gapWidth) / totalWidth : 1;
-        for (let index = 0; index < widths.length; index += 1) {
-          widths[index] *= scale;
-        }
-      }
-
-      rows.push({
-        height: rowHeight,
-        items: rowItems.map((media, index) => ({
-          media,
-          width: Math.max(widths[index] ?? rowHeight, 1),
-          height: rowHeight,
-        })),
-      });
-
-      rowItems = [];
-      aspectSum = 0;
-    };
-
-    for (const item of items) {
-      rowItems.push(item);
-      aspectSum += this.aspectRatioFor(item);
-
-      const gapWidth = gap * Math.max(rowItems.length - 1, 0);
-      const projectedHeight = (contentWidth - gapWidth) / Math.max(aspectSum, 0.1);
-      if (projectedHeight <= targetRowHeight) {
-        pushRow(true);
-      }
-    }
-
-    pushRow(false);
-    return rows;
-  }
-
-  private preferredRowHeight(contentWidth: number): number {
-    if (contentWidth < 420) {
-      return 152;
-    }
-
-    if (contentWidth < 560) {
-      return COMPACT_ROW_HEIGHT;
-    }
-
-    if (contentWidth < 900) {
-      return 210;
-    }
-
-    return DEFAULT_ROW_HEIGHT;
-  }
-
-  private gridGap(contentWidth: number): number {
-    return contentWidth < 1024 ? MOBILE_GRID_GAP : DESKTOP_GRID_GAP;
-  }
-
-  private aspectRatioFor(media: MediaRead): number {
-    const width = media.metadata.width ?? 1;
-    const height = media.metadata.height ?? 1;
-    return Math.max(width, 1) / Math.max(height, 1);
-  }
-
-  private clamp(value: number, min: number, max: number): number {
-    return Math.min(Math.max(value, min), max);
   }
 
   private syncContentWidth(): void {
@@ -1693,6 +1552,7 @@ export class MediaBrowserComponent {
     }
 
     const visibleTo = this.scrollTop() + this.viewportHeight();
+    let capturedAnchorForBatch = false;
     for (const metric of this.renderedMonthMetrics()) {
       if (metric.offset > visibleTo) {
         continue;
@@ -1700,54 +1560,29 @@ export class MediaBrowserComponent {
       const monthState = this.galleryStore.monthMap().get(metric.key);
       const total = Math.max(monthState?.estimatedCount ?? 0, monthState?.items.length ?? 0, 1);
       const loadedBottom = metric.offset + metric.height * ((monthState?.items.length ?? 0) / total);
-      const request = monthState?.loaded && monthState.hasMore
-        && this.scrollTop() + this.viewportHeight() + 800 > loadedBottom
+      const shouldLoadMore = Boolean(
+        monthState?.loaded &&
+          monthState.hasMore &&
+          !monthState.loading &&
+          visibleTo + 800 > loadedBottom,
+      );
+      const shouldLoadInitial = !monthState?.loaded && !monthState?.loading;
+      if ((shouldLoadMore || shouldLoadInitial) && !capturedAnchorForBatch) {
+        this.recordScrollAnchor();
+        capturedAnchorForBatch = true;
+      }
+      const request = shouldLoadMore
         ? this.galleryStore.loadMoreForMonth(metric.key)
         : this.galleryStore.ensureMonthWindow(metric.key);
 
       request.pipe(takeUntilDestroyed(this.destroyRef), catchError(() => EMPTY))
-        .subscribe(() => this.scheduleLayoutSync());
+        .subscribe((page) => {
+          if (page) {
+            this.anchorRestorePending = true;
+          }
+          this.scheduleLayoutSync();
+        });
     }
-  }
-
-  private estimateMonthGroupHeight(group: JustifiedMonthGroup): number {
-    const gap = this.gridGap(this.contentWidth());
-    const daysHeight = group.days.reduce((sum, day, dayIndex) => {
-      const rowsHeight = day.rows.reduce((rowSum, row, rowIndex) =>
-        rowSum + row.height + (rowIndex > 0 ? gap : 0), 0);
-      return sum + DAY_HEADER_ESTIMATE + rowsHeight + (dayIndex > 0 ? DAY_SECTION_MARGIN : 0);
-    }, 0);
-    return daysHeight + MONTH_SECTION_MARGIN;
-  }
-
-  private estimateBucketHeight(
-    bucket: TimelineBucket,
-    contentWidth: number,
-    rowHeight: number,
-    gap: number,
-  ): number {
-    const count = Math.max(bucket.count, 0);
-    if (count === 0) {
-      return DAY_HEADER_ESTIMATE + MONTH_SECTION_MARGIN;
-    }
-
-    const minH = contentWidth < 1024 ? MIN_ROW_HEIGHT_COMPACT : MIN_ROW_HEIGHT;
-    const maxH = contentWidth < 1024 ? MAX_ROW_HEIGHT_COMPACT : MAX_ROW_HEIGHT;
-    const itemsPerRow = Math.max(
-      1,
-      Math.floor((contentWidth + gap) / (rowHeight * SKELETON_ASPECT_RATIO + gap)),
-    );
-    const justifiedRows = Math.floor(Math.max(count - 1, 0) / itemsPerRow);
-    const totalRows = Math.ceil(count / itemsPerRow);
-    const gapWidth = gap * Math.max(itemsPerRow - 1, 0);
-    const naturalH = (contentWidth - gapWidth) / (itemsPerRow * SKELETON_ASPECT_RATIO);
-    const justifiedRowHeight = this.clamp(naturalH, minH, maxH);
-    const trailingRowHeight = Math.min(rowHeight, maxH);
-    const rowsHeight =
-      justifiedRows * justifiedRowHeight
-      + trailingRowHeight
-      + gap * Math.max(totalRows - 1, 0);
-    return DAY_HEADER_ESTIMATE + rowsHeight + MONTH_SECTION_MARGIN;
   }
 
   private measureContentWidth(content: HTMLElement): number {

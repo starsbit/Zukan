@@ -789,7 +789,13 @@ export class UploadTrackerService implements OnDestroy {
   private scheduleRefresh(batchId: string, pollAfterSeconds: number): void {
     this.clearTimer(batchId);
     const timerId = window.setTimeout(
-      () => this.refreshBatch(batchId),
+      () => {
+        if (typeof document !== 'undefined' && document.hidden) {
+          this.scheduleRefresh(batchId, pollAfterSeconds);
+          return;
+        }
+        this.refreshBatch(batchId);
+      },
       pollAfterSeconds * 1000,
     );
     this.pollTimers.set(batchId, timerId);
@@ -843,7 +849,13 @@ export class UploadTrackerService implements OnDestroy {
   private scheduleTrackedMediaRefresh(mediaId: string, pollAfterSeconds: number): void {
     this.clearMediaTimer(mediaId);
     const timerId = window.setTimeout(
-      () => this.refreshTrackedMedia(mediaId),
+      () => {
+        if (typeof document !== 'undefined' && document.hidden) {
+          this.scheduleTrackedMediaRefresh(mediaId, pollAfterSeconds);
+          return;
+        }
+        this.refreshTrackedMedia(mediaId);
+      },
       pollAfterSeconds * 1000,
     );
     this.mediaPollTimers.set(mediaId, timerId);

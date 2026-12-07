@@ -116,18 +116,15 @@ async def test_mark_upload_batch_item_failed_and_missing_item(fake_db, stub_quer
 async def test_refresh_import_batch_status_running_and_done_states(fake_db, stub_query):
     service = MediaUploadService(fake_db, processing=SimpleNamespace(), query=stub_query)
     batch_id = uuid.uuid4()
-    with patch.object(service, '_auto_compute_recommendation_groups_for_batch', AsyncMock()) as auto_compute:
-        running_batch = ImportBatch(type=BatchType.upload, status=BatchStatus.running)
-        stub_query.get_import_batch.return_value = running_batch
-        stub_query.get_import_batch_statuses.return_value = [ItemStatus.pending, ItemStatus.processing]
-        await service._refresh_import_batch_status(batch_id)
-        assert running_batch.status == BatchStatus.running
-        assert running_batch.finished_at is None
-        auto_compute.assert_not_awaited()
-        done_batch = ImportBatch(type=BatchType.upload, status=BatchStatus.running)
-        stub_query.get_import_batch.return_value = done_batch
-        stub_query.get_import_batch_statuses.return_value = [ItemStatus.done, ItemStatus.skipped]
-        await service._refresh_import_batch_status(batch_id)
-        assert done_batch.status == BatchStatus.done
-        assert done_batch.finished_at is not None
-        auto_compute.assert_not_awaited()
+    running_batch = ImportBatch(type=BatchType.upload, status=BatchStatus.running)
+    stub_query.get_import_batch.return_value = running_batch
+    stub_query.get_import_batch_statuses.return_value = [ItemStatus.pending, ItemStatus.processing]
+    await service._refresh_import_batch_status(batch_id)
+    assert running_batch.status == BatchStatus.running
+    assert running_batch.finished_at is None
+    done_batch = ImportBatch(type=BatchType.upload, status=BatchStatus.running)
+    stub_query.get_import_batch.return_value = done_batch
+    stub_query.get_import_batch_statuses.return_value = [ItemStatus.done, ItemStatus.skipped]
+    await service._refresh_import_batch_status(batch_id)
+    assert done_batch.status == BatchStatus.done
+    assert done_batch.finished_at is not None

@@ -1,9 +1,9 @@
 from __future__ import annotations
 from datetime import datetime, timezone
+from unittest.mock import AsyncMock
 import pytest
-from backend.app.errors.error import AppError
 from backend.app.models.media import Media
-from backend.app.schemas import MediaMetadataFilter, NsfwFilter, SensitiveFilter
+from backend.app.schemas import MediaListState, MediaMetadataFilter, NsfwFilter, SensitiveFilter, TagFilterMode
 from backend.app.services.media.query import MediaQueryService
 from backend.app.utils.pagination import decode_cursor
 
@@ -54,3 +54,35 @@ def test_media_metadata_filter_rejects_invalid_uploaded_range():
             uploaded_after=datetime(2026, 4, 2, tzinfo=timezone.utc),
             uploaded_before=datetime(2026, 4, 1, tzinfo=timezone.utc),
         )
+
+
+@pytest.mark.asyncio
+async def test_list_media_skips_count_and_favorite_counts_when_include_total_false(fake_db, user):
+    fake_db.execute = AsyncMock()
+    service = MediaQueryService(fake_db)
+    service._fetch_page_rows = AsyncMock(return_value=[])
+    service._favorite_repo.get_favorited_ids = AsyncMock(return_value=set())
+    service._favorite_repo.get_favorite_counts = AsyncMock()
+    service._fetch_tag_names = AsyncMock(return_value={})
+
+    page = await service.list_media(
+        user=user,
+        state=MediaListState.ACTIVE,
+        tags=None,
+        character_names=None,
+        series_names=None,
+        exclude_tags=None,
+        mode=TagFilterMode.AND,
+        character_mode=TagFilterMode.AND,
+        series_mode=TagFilterMode.AND,
+        nsfw=NsfwFilter.DEFAULT,
+        sensitive=SensitiveFilter.DEFAULT,
+        status_filter=None,
+        metadata=MediaMetadataFilter(),
+        favorited=None,
+        include_total=False,
+    )
+
+    assert page.total is None
+    fake_db.execute.assert_not_awaited()
+    service._favorite_repo.get_favorite_counts.assert_not_awaited()

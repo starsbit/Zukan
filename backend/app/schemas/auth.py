@@ -9,36 +9,6 @@ class UserLogin(BaseModel):
     remember_me: bool = False
 
 
-class UserSelfReadLite(BaseModel):
-    id: uuid.UUID
-    username: str
-    email: str
-    show_nsfw: bool
-    show_sensitive: bool
-    tag_confidence_threshold: float = Field(ge=0.0, le=1.0)
-    library_classification_enabled: bool
-    avatar_media_id: uuid.UUID | None = None
-    version: int
-    created_at: datetime
-
-    model_config = {
-        "from_attributes": True,
-        "json_schema_extra": {
-            "example": {
-                "id": "fe1db6af-8f07-4b07-85cd-5676d7f7aa19",
-                "username": "saber",
-                "email": "saber@starsbit.space",
-                "show_nsfw": False,
-                "show_sensitive": False,
-                "tag_confidence_threshold": 0.85,
-                "library_classification_enabled": False,
-                "version": 1,
-                "created_at": "2026-03-24T12:34:56Z",
-            }
-        },
-    }
-
-
 class UserRead(BaseModel):
     id: uuid.UUID
     username: str

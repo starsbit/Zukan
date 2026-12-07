@@ -284,29 +284,25 @@ class RelationService:
     ) -> MetadataNameListResponse:
         repo = MediaEntityRepository(self._db)
         total = await repo.count_entity_names(user=user, entity_type=entity_type, query=query, scope=scope)
-        rows = await repo.list_entity_names(user=user, entity_type=entity_type, query=query, scope=scope)
-
-        reverse = sort_order == "desc"
-        if sort_by == "name":
-            rows = sorted(rows, key=lambda row: row.name, reverse=reverse)
-        else:
-            rows = sorted(rows, key=lambda row: (row.media_count, row.name), reverse=reverse)
-
+        after_val = None
+        after_name = None
         if after:
             value_type = "str" if sort_by == "name" else "int"
             decoded = decode_cursor_typed(after, value_type, id_type="str")
             if decoded is not None:
-                cursor_val, cursor_name = decoded
-                rows = [
-                    row for row in rows
-                    if _name_row_after_cursor(
-                        row,
-                        sort_by=sort_by,
-                        sort_order=sort_order,
-                        cursor_val=cursor_val,
-                        cursor_name=cursor_name,
-                    )
-                ]
+                after_val, after_name = decoded
+
+        rows = await repo.list_entity_names_page(
+            user=user,
+            entity_type=entity_type,
+            query=query,
+            scope=scope,
+            sort_by=sort_by,
+            sort_order=sort_order,
+            after_val=after_val,
+            after_name=after_name,
+            limit=page_size + 1,
+        )
 
         has_more = len(rows) > page_size
         rows = rows[:page_size]
@@ -329,10 +325,3 @@ class RelationService:
 def _manageable_media_stmt(user):
     stmt = select(Media)
     return stmt
-
-
-def _name_row_after_cursor(row, *, sort_by: str, sort_order: str, cursor_val, cursor_name: str) -> bool:
-    row_val = row.name if sort_by == "name" else row.media_count
-    if sort_order == "asc":
-        return row_val > cursor_val or (row_val == cursor_val and row.name > cursor_name)
-    return row_val < cursor_val or (row_val == cursor_val and row.name < cursor_name)

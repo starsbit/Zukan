@@ -1,15 +1,7 @@
 import { Routes, UrlMatcher } from '@angular/router';
-import { AdminDashboardPageComponent } from './pages/admin-dashboard/admin-dashboard-page.component';
 import { authGuard } from './guards/auth.guard';
 import { noDemoGuard } from './guards/no-demo.guard';
 import { guestGuard } from './guards/guest.guard';
-import { AlbumComponent } from './pages/album/album.component';
-import { AlbumDetailComponent } from './pages/album-detail/album-detail.component';
-import { FavoritesComponent } from './pages/favorites/favorites.component';
-import { GalleryComponent } from './pages/gallery/gallery.component';
-import { LoginPageComponent } from './pages/login-page/login-page.component';
-import { MetadataManagerPageComponent } from './pages/metadata-manager/metadata-manager-page.component';
-import { TrashComponent } from './pages/trash/trash.component';
 
 const loadMediaInspectorPage = () =>
   import('./pages/media-inspector/media-inspector-page.component').then(
@@ -33,7 +25,8 @@ export const galleryMatcher: UrlMatcher = (segments) => {
 export const routes: Routes = [
   {
     path: 'login',
-    component: LoginPageComponent,
+    loadComponent: () =>
+      import('./pages/login-page/login-page.component').then((m) => m.LoginPageComponent),
     canActivate: [guestGuard],
   },
   {
@@ -48,41 +41,49 @@ export const routes: Routes = [
   },
   {
     matcher: galleryMatcher,
-    component: GalleryComponent,
+    loadComponent: () =>
+      import('./pages/gallery/gallery.component').then((m) => m.GalleryComponent),
     canActivate: [authGuard],
     children: mediaDetailChildren,
   },
   {
     path: 'admin',
-    component: AdminDashboardPageComponent,
+    loadComponent: () =>
+      import('./pages/admin-dashboard/admin-dashboard-page.component').then(
+        (m) => m.AdminDashboardPageComponent,
+      ),
     canActivate: [authGuard, noDemoGuard],
   },
   {
     path: 'album/:albumId',
-    component: AlbumDetailComponent,
+    loadComponent: () =>
+      import('./pages/album-detail/album-detail.component').then((m) => m.AlbumDetailComponent),
     canActivate: [authGuard],
     children: mediaDetailChildren,
   },
   {
     path: 'album',
-    component: AlbumComponent,
+    loadComponent: () => import('./pages/album/album.component').then((m) => m.AlbumComponent),
     canActivate: [authGuard],
   },
   {
     path: 'favorites',
-    component: FavoritesComponent,
+    loadComponent: () =>
+      import('./pages/favorites/favorites.component').then((m) => m.FavoritesComponent),
     canActivate: [authGuard],
     children: mediaDetailChildren,
   },
-
   {
     path: 'tags',
-    component: MetadataManagerPageComponent,
+    loadComponent: () =>
+      import('./pages/metadata-manager/metadata-manager-page.component').then(
+        (m) => m.MetadataManagerPageComponent,
+      ),
     canActivate: [authGuard],
   },
   {
     path: 'trash',
-    component: TrashComponent,
+    loadComponent: () => import('./pages/trash/trash.component').then((m) => m.TrashComponent),
     canActivate: [authGuard],
     children: mediaDetailChildren,
   },

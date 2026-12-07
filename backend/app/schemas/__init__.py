@@ -24,7 +24,6 @@ from .auth import (
     RefreshTokenRequest,
     TokenResponse,
     UserLogin,
-    UserSelfReadLite,
     UserRead,
     UserUpdate,
 )
@@ -47,7 +46,6 @@ from .media import (
     MediaCursorPage,
     SimilarMediaPage,
     MediaDetail,
-    MediaListResponse,
     MediaListState,
     MediaMetadata,
     MediaMetadataFilter,
@@ -93,6 +91,11 @@ from .relations import (
     LibraryClassificationFeedbackBulkCreate,
     LibraryClassificationFeedbackCreate,
     LibraryClassificationFeedbackRead,
+)
+from .storage import (
+    Destination,
+    MaintenanceCleanup,
+    StorageSettingsUpdate,
 )
 from .tags import (
     CATEGORY_NAMES,
@@ -180,7 +183,6 @@ __all__ = [
     "MediaDetail",
     "MediaEntityBatchUpdate",
     "MediaIdsRequest",
-    "MediaListResponse",
     "MediaListState",
     "MediaMetadata",
     "MediaMetadataFilter",
@@ -220,8 +222,10 @@ __all__ = [
     "UrlIngestRequest",
     "UserLogin",
     "UserRead",
-    "UserSelfReadLite",
     "UserUpdate",
     "AvatarUpdate",
+    "Destination",
+    "MaintenanceCleanup",
+    "StorageSettingsUpdate",
     "error_responses",
 ]

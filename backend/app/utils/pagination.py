@@ -36,6 +36,10 @@ def decode_cursor_typed(cursor: str, value_type: str, id_type: str = "uuid") -> 
             sort_val = datetime.fromisoformat(s)
         elif value_type == "int":
             sort_val = int(s)
+        elif value_type == "str":
+            if not isinstance(s, str):
+                return None
+            sort_val = s
         else:
             sort_val = s
         return sort_val, item_id

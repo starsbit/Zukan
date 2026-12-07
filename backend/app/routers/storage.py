@@ -1,10 +1,14 @@
 import uuid
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 from backend.app.database import get_db
 from backend.app.models.library_storage import StorageMigration
 from backend.app.routers.deps import admin_user
+from backend.app.schemas import (
+    Destination,
+    MaintenanceCleanup,
+    StorageSettingsUpdate,
+)
 from backend.app.services import library_storage as service
 from backend.app.services import storage_maintenance
 
@@ -12,26 +16,6 @@ router = APIRouter(
     prefix="/admin/storage", tags=["admin"], dependencies=[Depends(admin_user)]
 )
 media_queue = None
-
-
-class StorageSettingsUpdate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    generated_dir: str | None = Field(default=None, min_length=1, max_length=512)
-    ingest_dir: str | None = Field(default=None, min_length=1, max_length=512)
-    ingest_interval_seconds: int | None = Field(default=None, ge=0)
-
-
-class Destination(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    root: str = Field(min_length=1, max_length=1024)
-
-
-class MaintenanceCleanup(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    media_ids: list[uuid.UUID] = Field(min_length=1, max_length=10000)
-    root: str
-    root_identity: str | None
-    confirm_permanent_deletion: bool
 
 
 @router.get('/maintenance')

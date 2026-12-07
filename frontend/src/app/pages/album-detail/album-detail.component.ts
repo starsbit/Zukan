@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed, toObservable, toSignal } from '@angular/core/rxjs-interop';
 import { MatButtonModule } from '@angular/material/button';
 import { MatCardModule } from '@angular/material/card';
@@ -61,6 +61,7 @@ import {
   ],
   templateUrl: './album-detail.component.html',
   styleUrl: './album-detail.component.scss',
+  changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class AlbumDetailComponent {
   private readonly destroyRef = inject(DestroyRef);

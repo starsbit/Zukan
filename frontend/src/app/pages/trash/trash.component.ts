@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, effect, inject } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject } from '@angular/core';
 import { RouterOutlet } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { MatButtonModule } from '@angular/material/button';
@@ -16,6 +16,7 @@ import { AuthStore } from '../../services/web/auth.store';
   imports: [LayoutComponent, MediaBrowserComponent, MatButtonModule, RouterOutlet],
   templateUrl: './trash.component.html',
   styleUrl: './trash.component.scss',
+  changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class TrashComponent {
   private readonly destroyRef = inject(DestroyRef);

@@ -164,9 +164,9 @@
                 </div>
               </header>
 
-              @for (row of group.rows; track $index) {
+              @for (row of group.rows; track row.key) {
                 <div class="media-browser__row" [style.height.px]="row.height">
-                  @for (item of row.items; track $index) {
+                  @for (item of row.items; track item.media?.id ?? $index) {
                     <div class="media-browser__cell" [style.width.px]="item.width">
                       @if (item.media; as media) {
                         <zukan-media-card

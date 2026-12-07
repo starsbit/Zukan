@@ -1,52 +1,22 @@
-import { Component, DestroyRef, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, inject, signal } from '@angular/core';
 import { DatePipe, DecimalPipe } from '@angular/common';
-import { HttpClient } from '@angular/common/http';
 import { FormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { interval } from 'rxjs';
+import { Observable, filter, interval } from 'rxjs';
 import { MatButtonModule } from '@angular/material/button';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatIconModule } from '@angular/material/icon';
 import { MatInputModule } from '@angular/material/input';
 import { MatCheckboxModule } from '@angular/material/checkbox';
-import { API_BASE_URL } from '../../services/web/api.config';
-
-interface ScanResult {
-  scanned_at: string;
-  added: number;
-  moved: number;
-  missing: number;
-  changed: number;
-  duplicates: string[];
-}
-interface IngestResult {
-  ingested_at: string;
-  added: number;
-  duplicates: string[];
-  rejected: string[];
-  errors: string[];
-}
-interface MaintenanceReport {
-  root: string;
-  root_identity: string | null;
-  checked_records: number;
-  items: { id: string; path: string; missing_fields: string[]; trashed: boolean }[];
-}
-interface StorageStatus {
-  folder_configured?: boolean;
-  root: string;
-  generated_dir: string;
-  ingest_dir: string;
-  ingest_interval_seconds: number;
-  available: boolean;
-  scanning: boolean;
-  last_scan: ScanResult | null;
-  last_ingest: IngestResult | null;
-  conflicts: { id: string; path: string; status: string }[];
-}
+import {
+  StorageClientService,
+  StorageMaintenanceReport,
+  StorageStatusResponse,
+} from '../../services/web/storage-client.service';
 
 @Component({
   selector: 'zukan-storage-panel',
+  changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     DatePipe,
     DecimalPipe,
@@ -456,13 +426,12 @@ interface StorageStatus {
   ],
 })
 export class StoragePanelComponent {
-  private readonly http = inject(HttpClient);
-  private readonly base = inject(API_BASE_URL) + '/api/v1/admin/storage';
+  private readonly storageClient = inject(StorageClientService);
   private readonly destroyRef = inject(DestroyRef);
-  readonly status = signal<StorageStatus | null>(null);
+  readonly status = signal<StorageStatusResponse | null>(null);
   readonly busy = signal(false);
   readonly error = signal<string | null>(null);
-  readonly maintenance = signal<MaintenanceReport | null>(null);
+  readonly maintenance = signal<StorageMaintenanceReport | null>(null);
   readonly maintenanceResult = signal<string | null>(null);
   maintenanceConfirmed = false;
   generatedDir = '.zukan';
@@ -472,12 +441,16 @@ export class StoragePanelComponent {
   constructor() {
     this.refresh(true);
     interval(5000)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        filter(() => typeof document === 'undefined' || !document.hidden),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe(() => this.refresh());
   }
+
   private refresh(initial = false) {
-    this.http
-      .get<StorageStatus>(this.base)
+    this.storageClient
+      .getStatus()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (s) => {
@@ -491,29 +464,49 @@ export class StoragePanelComponent {
         error: (e) => this.error.set(e.error?.detail ?? 'Unable to load storage status.'),
       });
   }
-  private request(path: string, body: unknown = null, method: 'post' | 'patch' = 'post') {
-    this.busy.set(true); this.error.set(null);
-    this.http.request(method, this.base + path, {body}).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: () => { this.busy.set(false); this.refresh(); },
-      error: e => { this.busy.set(false); this.error.set(typeof e.error?.detail === 'string' ? e.error.detail : 'Storage operation failed.'); },
+
+  private runStorageAction(action: Observable<unknown>) {
+    this.busy.set(true);
+    this.error.set(null);
+    action.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: () => {
+        this.busy.set(false);
+        this.refresh();
+      },
+      error: (e) => {
+        this.busy.set(false);
+        this.error.set(typeof e.error?.detail === 'string' ? e.error.detail : 'Storage operation failed.');
+      },
     });
   }
+
   save() {
-    this.request(
-      '',
-      {
+    this.runStorageAction(
+      this.storageClient.updateSettings({
         generated_dir: this.generatedDir,
         ingest_dir: this.ingestDir,
         ingest_interval_seconds: this.ingestInterval,
-      },
-      'patch',
+      }),
     );
   }
-  confirmFolder() { this.request('/confirm', {root: this.status()?.root}); }
-  scan() { this.request('/scan'); }
-  ingest() { this.request('/ingest'); }
-  accept(id: string) { this.request('/conflicts/' + id + '/accept'); }
-  missingLabel(item: MaintenanceReport['items'][number]): string {
+
+  confirmFolder() {
+    this.runStorageAction(this.storageClient.confirmFolder(this.status()?.root));
+  }
+
+  scan() {
+    this.runStorageAction(this.storageClient.triggerScan());
+  }
+
+  ingest() {
+    this.runStorageAction(this.storageClient.triggerIngest());
+  }
+
+  accept(id: string) {
+    this.runStorageAction(this.storageClient.acceptConflict(id));
+  }
+
+  missingLabel(item: StorageMaintenanceReport['items'][number]): string {
     const names: Record<string, string> = {
       filepath: 'original',
       thumbnail_path: 'thumbnail',
@@ -522,28 +515,61 @@ export class StoragePanelComponent {
     const fields = item.missing_fields.map((field) => names[field] ?? field.replace(/_/g, ' '));
     return `Missing ${fields.join(', ')}${item.trashed ? ' · in trash' : ''}`;
   }
+
   inspectMaintenance() {
-    this.busy.set(true); this.error.set(null); this.maintenance.set(null);
-    this.maintenanceConfirmed = false; this.maintenanceResult.set(null);
-    this.http.get<MaintenanceReport>(this.base + '/maintenance').pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: report => { this.maintenance.set(report); this.busy.set(false); },
-      error: e => { this.busy.set(false); this.error.set(e.error?.detail ?? 'Database inspection failed.'); },
-    });
+    this.busy.set(true);
+    this.error.set(null);
+    this.maintenance.set(null);
+    this.maintenanceConfirmed = false;
+    this.maintenanceResult.set(null);
+    this.storageClient
+      .inspectMaintenance()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (report) => {
+          this.maintenance.set(report);
+          this.busy.set(false);
+        },
+        error: (e) => {
+          this.busy.set(false);
+          this.error.set(e.error?.detail ?? 'Database inspection failed.');
+        },
+      });
   }
+
   cleanupMaintenance() {
     const report = this.maintenance();
     if (!report || !this.maintenanceConfirmed) return;
-    this.busy.set(true); this.error.set(null);
-    this.http.post<{deleted_ids: string[]; repaired_ids: string[]; skipped_ids: string[]; file_cleanup_errors: {path: string; error: string}[]}>(this.base + '/maintenance/cleanup', {
-      media_ids: report.items.map(item => item.id), root: report.root, root_identity: report.root_identity, confirm_permanent_deletion: true,
-    }).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: result => {
-        this.busy.set(false); this.maintenance.set(null); this.maintenanceConfirmed = false;
-        this.maintenanceResult.set(`${result.deleted_ids.length} records deleted; ${result.repaired_ids.length} generated-file references repaired; ${result.skipped_ids.length} recovered entries skipped.`);
-        if (result.file_cleanup_errors.length) this.error.set('Some generated files could not be removed: ' + result.file_cleanup_errors.map(item => `${item.path}: ${item.error}`).join('; '));
-        this.refresh();
-      },
-      error: e => { this.busy.set(false); this.error.set(e.error?.detail ?? 'Database cleanup failed.'); },
-    });
+    this.busy.set(true);
+    this.error.set(null);
+    this.storageClient
+      .cleanupMaintenance({
+        media_ids: report.items.map((item) => item.id),
+        root: report.root,
+        root_identity: report.root_identity,
+        confirm_permanent_deletion: true,
+      })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (result) => {
+          this.busy.set(false);
+          this.maintenance.set(null);
+          this.maintenanceConfirmed = false;
+          this.maintenanceResult.set(
+            `${result.deleted_ids.length} records deleted; ${result.repaired_ids.length} generated-file references repaired; ${result.skipped_ids.length} recovered entries skipped.`,
+          );
+          if (result.file_cleanup_errors.length) {
+            this.error.set(
+              'Some generated files could not be removed: ' +
+                result.file_cleanup_errors.map((item) => `${item.path}: ${item.error}`).join('; '),
+            );
+          }
+          this.refresh();
+        },
+        error: (e) => {
+          this.busy.set(false);
+          this.error.set(e.error?.detail ?? 'Database cleanup failed.');
+        },
+      });
   }
 }

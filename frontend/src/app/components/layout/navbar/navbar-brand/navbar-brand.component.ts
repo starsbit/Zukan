@@ -1,4 +1,4 @@
-import { Component, inject } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
 import { MatIconModule } from '@angular/material/icon';
 import { MatTooltipModule } from '@angular/material/tooltip';
@@ -10,6 +10,7 @@ import { DemoNoticeService } from '../../../../services/demo-notice.service';
   imports: [MatButtonModule, MatIconModule, MatTooltipModule],
   templateUrl: './navbar-brand.component.html',
   styleUrl: './navbar-brand.component.scss',
+  changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class NavbarBrandComponent {
   readonly demo = inject(DemoModeService).enabled;

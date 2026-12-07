@@ -62,44 +62,6 @@ class NotificationService:
         await self._db.commit()
         return 1
 
-    async def publish_admin_notification(
-        self, *, title, body, link_url=None, data=None
-    ):
-        self._db.add(
-            Notification(
-                type=NotificationType.app_update,
-                title=title,
-                body=body,
-                link_url=link_url,
-                data=data,
-            )
-        )
-        await self._db.commit()
-        return 1
-
-    async def publish_missing_admin_notification(
-        self, *, title, body, link_url=None, data=None
-    ):
-        rows = (
-            (
-                await self._db.execute(
-                    select(Notification).where(
-                        Notification.type == NotificationType.app_update,
-                        Notification.is_read.is_(False),
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
-        if any(
-            ((n.data or {}).get("version") == (data or {}).get("version") for n in rows)
-        ):
-            return 0
-        return await self.publish_admin_notification(
-            title=title, body=body, link_url=link_url, data=data
-        )
-
     async def list_notifications(
         self,
         *,
@@ -109,7 +71,7 @@ class NotificationService:
     ) -> NotificationListResponse:
         repo = NotificationRepository(self._db)
         total = await repo.count_for_user(is_read=is_read)
-        stmt = select(Notification).where()
+        stmt = select(Notification)
         if is_read is not None:
             stmt = stmt.where(Notification.is_read == is_read)
         if after:

@@ -16,6 +16,10 @@ const AT_KEY = 'zukan_at';
 const RT_KEY = 'zukan_rt';
 const SIGNED_OUT_KEY = 'zukan_signed_out';
 
+export type RefreshResult =
+  | { token: string }
+  | { error: unknown };
+
 @Injectable({ providedIn: 'root' })
 export class AuthStore {
   private readonly ls = inject(LOCAL_STORAGE);
@@ -28,7 +32,7 @@ export class AuthStore {
 
   /** Used by the auth interceptor to coordinate concurrent refresh requests. */
   isRefreshing = false;
-  readonly refreshResult$ = new BehaviorSubject<string | null>(null);
+  readonly refreshResult$ = new BehaviorSubject<RefreshResult | null>(null);
 
   constructor() {
     const at = this.ls.getItem(AT_KEY) ?? this.ss.getItem(AT_KEY);

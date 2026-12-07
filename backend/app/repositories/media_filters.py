@@ -253,11 +253,3 @@ def _apply_entity_name_filter(stmt, entity_type: MediaEntityType, names: list[st
         )
         stmt = stmt.where(Media.id.in_(subq))
     return stmt
-
-
-def _normalize_exact_username(username: str | None) -> str | None:
-    if username is None:
-        return None
-
-    normalized = username.strip().lower()
-    return normalized or None

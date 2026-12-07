@@ -79,6 +79,7 @@
         [alt]="media().original_filename ?? media().filename"
         loading="lazy"
         decoding="async"
+        (error)="onImageError()"
       />
     } @else {
       <div

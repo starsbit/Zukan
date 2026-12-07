@@ -44,6 +44,7 @@ describe('TaggerSettingsComponent', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it('shows the active tagger and keeps switching disabled until another is chosen', () => {
@@ -124,5 +125,19 @@ describe('TaggerSettingsComponent', () => {
     const fixture = create();
 
     expect(fixture.nativeElement.textContent).not.toContain('Retag');
+  });
+
+  it('skips poll ticks while the document is hidden', () => {
+    client.getTagger.mockReturnValue(of(loading));
+    const hiddenSpy = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    create();
+
+    client.getTagger.mockClear();
+    vi.advanceTimersByTime(6000);
+    expect(client.getTagger).not.toHaveBeenCalled();
+
+    hiddenSpy.mockReturnValue(false);
+    vi.advanceTimersByTime(3000);
+    expect(client.getTagger).toHaveBeenCalledTimes(1);
   });
 });

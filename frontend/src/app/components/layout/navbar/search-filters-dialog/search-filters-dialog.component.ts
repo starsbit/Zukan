@@ -1,4 +1,4 @@
-import { Component, DestroyRef, inject, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormBuilder, FormControl, ReactiveFormsModule } from '@angular/forms';
 import {
@@ -48,6 +48,7 @@ type FavoriteFilterOption = 'any' | 'only' | 'exclude';
   ],
   templateUrl: './search-filters-dialog.component.html',
   styleUrl: './search-filters-dialog.component.scss',
+  changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class SearchFiltersDialogComponent {
   private readonly dialogRef = inject(MatDialogRef<SearchFiltersDialogComponent>);
