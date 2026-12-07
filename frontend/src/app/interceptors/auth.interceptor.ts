@@ -12,6 +12,25 @@ function withBearer<T>(req: HttpRequest<T>, token: string): HttpRequest<T> {
   return req.clone({ setHeaders: { Authorization: `Bearer ${token}` } });
 }
 
+/** Seconds of clock skew tolerated before an access token counts as expired. */
+const EXPIRY_SKEW_SECONDS = 30;
+
+/**
+ * True when the token is a JWT whose `exp` claim has passed (minus a small skew).
+ * Non-JWT or undecodable tokens are treated as valid and left to the server.
+ */
+export function isAccessTokenExpired(token: string, nowMs: number = Date.now()): boolean {
+  const payload = token.split('.')[1];
+  if (!payload) return false;
+  try {
+    const b64 = payload.replace(/-/g, '+').replace(/_/g, '/');
+    const claims = JSON.parse(atob(b64.padEnd(b64.length + (4 - b64.length % 4) % 4, '=')));
+    return typeof claims.exp === 'number' && claims.exp - EXPIRY_SKEW_SECONDS <= nowMs / 1000;
+  } catch {
+    return false;
+  }
+}
+
 function redirectToLogin(router: Router): void {
   const returnUrl = window.location.pathname + window.location.search;
   if (window.location.pathname !== '/login') {
@@ -70,6 +89,14 @@ export const authInterceptor: HttpInterceptorFn = (req, next) => {
   const router = inject(Router);
 
   const token = authStore.getAccessToken();
+
+  // Refresh up front when the access token has already expired (e.g. after the
+  // device slept), instead of firing every request with a dead token and
+  // collecting a burst of 401s before the first refresh.
+  if (token && authStore.getRefreshToken() && isAccessTokenExpired(token)) {
+    return handleTokenRefresh(req, next, authStore, authClient, router);
+  }
+
   const outgoing = token ? withBearer(req, token) : req;
 
   return next(outgoing).pipe(
