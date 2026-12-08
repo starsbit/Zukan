@@ -40,7 +40,7 @@ from backend.app.utils.storage import (
     save_upload,
 )
 from backend.app.utils.tagging import tag_names_mark_nsfw, tag_names_mark_sensitive
-from backend.app.utils.thumbnails import generate_poster_and_thumbnail
+from backend.app.utils.thumbnails import generate_media_assets
 from backend.app.ml.ocr import ocr_backend
 
 logger = logging.getLogger(__name__)
@@ -339,15 +339,18 @@ class MediaUploadWorkflow:
         external_refs: list[ExternalRefCreate] | None = None,
         ctx: UploadBatchContext,
     ) -> None:
-        poster, thumb = await run_storage_io(
-            generate_poster_and_thumbnail, str(saved.path), saved.media_type
+        media_id = (
+            uuid.UUID(saved.path.stem)
+            if len(saved.path.stem) == 32
+            else uuid.uuid4()
+        )
+        assets = await run_storage_io(
+            generate_media_assets, str(saved.path), saved.media_type, media_id
         )
         normalized_tags = normalize_manual_tags(tags) if tags else []
         has_manual_annotations = bool(normalized_tags)
         media = Media(
-            id=uuid.UUID(saved.path.stem)
-            if len(saved.path.stem) == 32
-            else uuid.uuid4(),
+            id=media_id,
             filename=saved.path.name,
             original_filename=original_name,
             filepath=stored_path(saved.path),
@@ -361,12 +364,16 @@ class MediaUploadWorkflow:
             frame_count=file_metadata.frame_count,
             tagging_status="done" if has_manual_annotations else "pending",
             tagging_error=None,
-            thumbnail_path=stored_path(thumb) if thumb else None,
-            thumbnail_status="done" if thumb else "failed",
-            poster_path=stored_path(poster) if poster else None,
+            thumbnail_path=assets.thumbnail_path,
+            thumbnail_status="done" if assets.thumbnail_path else "failed",
+            poster_path=assets.poster_path,
             poster_status="done"
-            if poster or saved.media_type == MediaType.IMAGE
+            if assets.poster_path or saved.media_type == MediaType.IMAGE
             else "failed",
+            preview_path=assets.preview_path,
+            preview_width=assets.preview_width,
+            preview_height=assets.preview_height,
+            dominant_color=assets.dominant_color,
             captured_at=captured_at,
         )
         self._db.add(media)
@@ -584,14 +591,17 @@ class MediaUploadWorkflow:
         tags: list[str] | None = None,
     ) -> Media:
         file_metadata = await run_storage_io(extract_media_metadata, str(saved.path), saved.media_type)
-        poster, thumb = await run_storage_io(
-            generate_poster_and_thumbnail, str(saved.path), saved.media_type
+        media_id = (
+            uuid.UUID(saved.path.stem)
+            if len(saved.path.stem) == 32
+            else uuid.uuid4()
+        )
+        assets = await run_storage_io(
+            generate_media_assets, str(saved.path), saved.media_type, media_id
         )
         normalized_tags = normalize_manual_tags(tags) if tags else []
         media = Media(
-            id=uuid.UUID(saved.path.stem)
-            if len(saved.path.stem) == 32
-            else uuid.uuid4(),
+            id=media_id,
             filename=saved.path.name,
             original_filename=original_name,
             filepath=stored_path(saved.path),
@@ -605,12 +615,16 @@ class MediaUploadWorkflow:
             frame_count=file_metadata.frame_count,
             tagging_status="done" if normalized_tags else "pending",
             tagging_error=None,
-            thumbnail_path=stored_path(thumb) if thumb else None,
-            thumbnail_status="done" if thumb else "failed",
-            poster_path=stored_path(poster) if poster else None,
+            thumbnail_path=assets.thumbnail_path,
+            thumbnail_status="done" if assets.thumbnail_path else "failed",
+            poster_path=assets.poster_path,
             poster_status="done"
-            if poster or saved.media_type == MediaType.IMAGE
+            if assets.poster_path or saved.media_type == MediaType.IMAGE
             else "failed",
+            preview_path=assets.preview_path,
+            preview_width=assets.preview_width,
+            preview_height=assets.preview_height,
+            dominant_color=assets.dominant_color,
             captured_at=captured_at,
         )
         self._db.add(media)

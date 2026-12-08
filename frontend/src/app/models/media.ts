@@ -85,7 +85,10 @@ export interface MediaRead {
   poster_status: ProcessingStatus;
   ocr_text: string | null;
   is_favorited: boolean;
-  favorite_count: number;
+  preview_width?: number | null;
+  preview_height?: number | null;
+  dominant_color?: string | null;
+  has_preview?: boolean;
   client_preview_url?: string | null;
   client_is_optimistic?: boolean;
   client_batch_id?: string | null;

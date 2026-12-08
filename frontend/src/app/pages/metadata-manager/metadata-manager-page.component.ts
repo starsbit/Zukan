@@ -406,7 +406,6 @@ export class MetadataManagerPageComponent {
           q: this.filters.controls.query.value.trim() || undefined,
           sort_by,
           sort_order,
-          scope: 'owner',
         })
       : this.activeTab() === 'characters'
         ? this.tagsClient.listCharacterNames({
@@ -415,7 +414,6 @@ export class MetadataManagerPageComponent {
             q: this.filters.controls.query.value.trim() || undefined,
             sort_by,
             sort_order,
-            scope: 'owner',
           })
         : this.tagsClient.listSeriesNames({
             after: after ?? undefined,
@@ -423,7 +421,6 @@ export class MetadataManagerPageComponent {
             q: this.filters.controls.query.value.trim() || undefined,
             sort_by,
             sort_order,
-            scope: 'owner',
           });
 
     request.pipe(

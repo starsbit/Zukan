@@ -30,7 +30,6 @@ function makeMedia(id: string, captured_at: string) {
     poster_status: ProcessingStatus.NOT_APPLICABLE,
     ocr_text: null,
     is_favorited: false,
-    favorite_count: 0,
   };
 }
 

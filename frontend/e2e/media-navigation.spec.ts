@@ -51,7 +51,6 @@ function mediaItem(year: number, month: number, index: number) {
     poster_status: 'not_applicable',
     ocr_text: null,
     is_favorited: false,
-    favorite_count: 0,
   };
 }
 
@@ -147,11 +146,19 @@ async function registerRoutes(page: Page, options: MockOptions = {}) {
     });
   });
 
-  await page.route('**/api/v1/media/*/thumbnail', async (route: Route) => {
+  await page.route('**/api/v1/media/*/preview*', async (route: Route) => {
     await route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 });
   });
 
-  await page.route('**/api/v1/media/*/file', async (route: Route) => {
+  await page.route('**/api/v1/media/*/thumbnail*', async (route: Route) => {
+    await route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 });
+  });
+
+  await page.route('**/api/v1/media/*/poster*', async (route: Route) => {
+    await route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 });
+  });
+
+  await page.route('**/api/v1/media/*/file*', async (route: Route) => {
     await route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 });
   });
 

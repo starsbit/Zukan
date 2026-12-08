@@ -1,9 +1,7 @@
 from __future__ import annotations
 from datetime import datetime, timezone
-from types import SimpleNamespace
 import uuid
-from unittest.mock import AsyncMock, patch
-from backend.app.repositories.notifications import AppAnnouncementRepository
+from unittest.mock import patch
 from backend.app.services.admin import AdminService
 from backend.app.config import settings
 
@@ -91,53 +89,6 @@ def test_admin_library_classification_metrics_contract(api_client, monkeypatch):
     assert response.json()['acceptance_rate'] == 0.8
     assert response.json()['by_source'][0]['source'] == 'prototype'
 
-def test_admin_list_announcements_contract(api_client, monkeypatch):
-    now = datetime.now(timezone.utc)
-
-    async def _fake_list(self, offset, limit):
-        return [
-            SimpleNamespace(
-                id=uuid.uuid4(),
-                version="1.0.0",
-                title="Notice",
-                message="Planned maintenance",
-                severity="info",
-                starts_at=None,
-                ends_at=None,
-                is_active=True,
-                created_at=now,
-            )
-        ]
-
-    monkeypatch.setattr(AppAnnouncementRepository, "list_all", _fake_list)
-
-    response = api_client.get("/api/v1/admin/announcements")
-
-    assert response.status_code == 200
-    assert response.json()[0]["title"] == "Notice"
-
-def test_admin_create_announcement_contract(api_client):
-    with patch("backend.app.routers.admin.NotificationService") as notification_service_cls:
-        notification_service_cls.return_value.publish_announcement = AsyncMock(return_value=3)
-
-        response = api_client.post(
-            "/api/v1/admin/announcements",
-            json={
-                "version": "1.1.0",
-                "title": "Upgrade",
-                "message": "New backend release",
-                "severity": "warning",
-                "starts_at": None,
-                "ends_at": None,
-            },
-        )
-
-    assert response.status_code == 201
-    payload = response.json()
-    assert payload["title"] == "Upgrade"
-    assert payload["severity"] == "warning"
-    notification_service_cls.return_value.publish_announcement.assert_awaited_once()
-
 def test_admin_app_config_contract(api_client):
     response = api_client.get("/api/v1/admin/app-config")
 
@@ -153,6 +104,8 @@ def test_update_endpoints_removed(api_client):
 
 def test_unused_endpoints_removed(api_client):
     assert api_client.post("/api/v1/admin/service-notifications", json={"title": "t", "body": "b"}).status_code == 404
+    assert api_client.get("/api/v1/admin/announcements").status_code == 404
+    assert api_client.post("/api/v1/admin/announcements", json={}).status_code == 404
     assert api_client.post("/api/v1/media/annotated").status_code in {404, 405}
     assert api_client.get("/api/v1/graphs/characters").status_code == 404
     assert api_client.get("/api/v1/graphs/characters/search", params={"q": "a"}).status_code == 404

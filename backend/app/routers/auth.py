@@ -1,13 +1,77 @@
-from fastapi import APIRouter, Depends, Form, status, Response
+import secrets
+import uuid
+from datetime import UTC, datetime, timedelta
+from urllib.parse import urlencode, urlsplit
+
+from authlib.integrations.starlette_client import OAuth
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response, status
+from fastapi.responses import RedirectResponse
 from fastapi.security import OAuth2PasswordRequestForm
+from pydantic import BaseModel, Field
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
-from backend.app.database import get_db
+
 from backend.app.config import settings
+from backend.app.database import get_db
+from backend.app.errors.error import AppError
+from backend.app.models.auth import AuthExchange, AuthSession, User
+from backend.app.routers.deps import MEDIA_COOKIE_NAME, oauth2_scheme
 from backend.app.schemas import RefreshTokenRequest, TokenResponse, error_responses
 from backend.app.services.auth import AuthService
+from backend.app.services.owner_auth import auth_fingerprint
+from backend.app.utils.passwords import hash_password, hash_token
 from backend.app.utils.rate_limit import rate_limit
+from backend.app.utils.tokens import create_media_token, decode_access_claims
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+def _is_https_request(request: Request | None) -> bool:
+    if request is None:
+        return False
+    forwarded_proto = request.headers.get("x-forwarded-proto", "")
+    if forwarded_proto:
+        return forwarded_proto.split(",")[0].strip().lower() == "https"
+    return getattr(request.url, "scheme", "").lower() == "https"
+
+
+def _extract_access_token(tokens: TokenResponse | dict) -> str:
+    return (
+        tokens.access_token
+        if isinstance(tokens, TokenResponse)
+        else tokens["access_token"]
+    )
+
+
+def media_cookie(
+    response: Response,
+    request: Request | None,
+    tokens: TokenResponse | dict,
+) -> None:
+    access_token = _extract_access_token(tokens)
+    claims = decode_access_claims(access_token)
+    if claims is None:
+        return
+    token = create_media_token(uuid.UUID(claims["sub"]), uuid.UUID(claims["sid"]))
+    response.set_cookie(
+        MEDIA_COOKIE_NAME,
+        token,
+        httponly=True,
+        samesite="lax",
+        path="/api/v1/media",
+        max_age=settings.access_token_expire_minutes * 60,
+        secure=_is_https_request(request),
+    )
+
+
+def clear_media_cookie(response: Response, request: Request | None) -> None:
+    response.delete_cookie(
+        MEDIA_COOKIE_NAME,
+        path="/api/v1/media",
+        httponly=True,
+        samesite="lax",
+        secure=_is_https_request(request),
+    )
 
 
 @router.post(
@@ -58,11 +122,13 @@ async def login(
     remember_me: bool = Form(False),
     response: Response = None,
     db: AsyncSession = Depends(get_db),
+    request: Request = None,
 ):
     tokens = await AuthService(db).login_user(
         form_data.username, form_data.password, remember_me
     )
     docs_cookie(response, tokens)
+    media_cookie(response, request, tokens)
     return tokens
 
 
@@ -97,10 +163,14 @@ async def login(
     ],
 )
 async def refresh(
-    body: RefreshTokenRequest, response: Response, db: AsyncSession = Depends(get_db)
+    body: RefreshTokenRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    request: Request = None,
 ):
     tokens = await AuthService(db).refresh_access_token(body.refresh_token)
     docs_cookie(response, tokens)
+    media_cookie(response, request, tokens)
     return tokens
 
 
@@ -115,24 +185,63 @@ async def refresh(
     },
 )
 async def logout(
-    body: RefreshTokenRequest, response: Response, db: AsyncSession = Depends(get_db)
+    body: RefreshTokenRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    request: Request = None,
 ):
     await AuthService(db).revoke_refresh_token(body.refresh_token)
     response.delete_cookie("zukan_docs")
+    clear_media_cookie(response, request)
 
 
-import secrets
-from datetime import UTC, datetime, timedelta
-from urllib.parse import urlencode, urlsplit
-from fastapi import HTTPException, Request, Response
-from fastapi.responses import RedirectResponse
-from pydantic import BaseModel, Field
-from sqlalchemy import select, text
-from authlib.integrations.starlette_client import OAuth
-from backend.app.models.auth import AuthExchange, User
-from backend.app.services.owner_auth import auth_fingerprint
-from backend.app.utils.passwords import hash_password, hash_token
-from backend.app.errors.error import AppError
+@router.post(
+    "/media-session",
+    summary="Issue Media Asset Cookie",
+    description="Exchange a valid Bearer access token for a scoped HttpOnly media cookie.",
+    responses={
+        200: {"description": "Media session cookie issued."},
+        **error_responses(401),
+    },
+)
+async def create_media_session(
+    request: Request,
+    response: Response,
+    token: str | None = Depends(oauth2_scheme),
+    db: AsyncSession = Depends(get_db),
+):
+    claims = decode_access_claims(token) if token else None
+    if claims is None:
+        raise AppError(
+            status_code=401, code="not_authenticated", detail="Not authenticated"
+        )
+    session = await db.get(AuthSession, uuid.UUID(claims["sid"]))
+    if (
+        not session
+        or session.revoked
+        or session.expires_at.replace(tzinfo=UTC) <= datetime.now(UTC)
+    ):
+        raise AppError(
+            status_code=401, code="not_authenticated", detail="Not authenticated"
+        )
+    user = await AuthService(db).get_user_by_id(uuid.UUID(claims["sub"]))
+    if user is None:
+        raise AppError(
+            status_code=401, code="not_authenticated", detail="Not authenticated"
+        )
+    max_age = settings.access_token_expire_minutes * 60
+    response.set_cookie(
+        MEDIA_COOKIE_NAME,
+        create_media_token(user.id, session.id),
+        httponly=True,
+        samesite="lax",
+        path="/api/v1/media",
+        max_age=max_age,
+        secure=_is_https_request(request),
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return {"expires_in": max_age}
+
 
 oauth = OAuth()
 
@@ -216,7 +325,11 @@ async def authentication_config(db: AsyncSession = Depends(get_db)):
         Depends(rate_limit(max_requests=20, window_seconds=60, scope="demo_login"))
     ],
 )
-async def demo_login(response: Response, db: AsyncSession = Depends(get_db)):
+async def demo_login(
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    request: Request = None,
+):
     if not settings.demo_mode:
         raise AppError(status_code=404, code="not_found", detail="Not found")
     user = await db.scalar(select(User))
@@ -224,6 +337,7 @@ async def demo_login(response: Response, db: AsyncSession = Depends(get_db)):
         raise AppError(status_code=503, code="demo_not_ready", detail="Demo library is not set up")
     tokens = await AuthService(db).issue_session(user)
     docs_cookie(response, tokens)
+    media_cookie(response, request, tokens)
     return tokens
 
 
@@ -235,7 +349,10 @@ async def demo_login(response: Response, db: AsyncSession = Depends(get_db)):
     ],
 )
 async def setup(
-    body: OwnerSetup, response: Response, db: AsyncSession = Depends(get_db)
+    body: OwnerSetup,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    request: Request = None,
 ):
     if (
         settings.auth_mode != "local"
@@ -259,6 +376,7 @@ async def setup(
     await db.flush()
     tokens = await AuthService(db).issue_session(user)
     docs_cookie(response, tokens)
+    media_cookie(response, request, tokens)
     return tokens
 
 
@@ -349,5 +467,6 @@ async def exchange(
     tokens = await AuthService(db).issue_session(user)
     response.delete_cookie("zukan_oidc_browser", path="/api/v1/auth")
     docs_cookie(response, tokens)
+    media_cookie(response, request, tokens)
     response.headers["Cache-Control"] = "no-store"
     return tokens

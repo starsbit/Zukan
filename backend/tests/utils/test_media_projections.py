@@ -26,16 +26,24 @@ def test_build_media_metadata_uses_captured_or_created_at():
 
 def test_build_media_read_and_enrich_media():
     media = _make_media()
+    media.preview_path = '.zukan/previews/aa/a.webp'
+    media.preview_width = 960
+    media.preview_height = 640
+    media.dominant_color = '#112233'
     read = build_media_read(media, True)
     assert read.is_favorited is True
     assert read.tags == ['a', 'b']
     assert read.uploaded_at == media.uploaded_at
     assert read.is_nsfw_override is None
     assert read.is_sensitive_override is None
-    result = enrich_media([media], {media.id}, {media.id: 3})
+    assert read.has_preview is True
+    assert read.preview_width == 960
+    assert read.preview_height == 640
+    assert read.dominant_color == '#112233'
+    result = enrich_media([media], {media.id})
     assert len(result) == 1
     assert result[0].is_favorited is True
-    assert result[0].favorite_count == 3
+    assert result[0].has_preview is True
 
 def test_build_media_read_prefers_manual_overrides():
     media = _make_media()

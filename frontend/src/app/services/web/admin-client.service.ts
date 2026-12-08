@@ -2,7 +2,6 @@ import { inject, Injectable } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import { API_BASE_URL } from './api.config';
-import { UserRead } from '../../models/auth';
 import {
   AdminEmbeddingBackfillResponse,
   AdminEmbeddingBackfillStatus,
@@ -10,7 +9,6 @@ import {
   AdminStatsResponse,
   AdminTaggerStatus,
 } from '../../models/admin';
-import { AppAnnouncementCreate, AppAnnouncementRead } from '../../models/notifications';
 import { TaggingJobQueuedResponse } from '../../models/uploads';
 
 @Injectable({ providedIn: 'root' })
@@ -57,14 +55,4 @@ export class AdminClientService {
       { params },
     );
   }
-
-  listAnnouncements(): Observable<AppAnnouncementRead[]> {
-    return this.http.get<AppAnnouncementRead[]>(`${this.base}/api/v1/admin/announcements`);
-  }
-
-  createAnnouncement(body: AppAnnouncementCreate): Observable<AppAnnouncementRead> {
-    return this.http.post<AppAnnouncementRead>(`${this.base}/api/v1/admin/announcements`, body);
-  }
-
-
 }

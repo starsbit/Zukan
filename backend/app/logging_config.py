@@ -15,6 +15,7 @@ class _MediaFileAccessFilter(logging.Filter):
         msg = record.getMessage()
         return not (
             '/thumbnail HTTP' in msg
+            or '/preview HTTP' in msg
             or '/poster HTTP' in msg
             or '/file HTTP' in msg
         )

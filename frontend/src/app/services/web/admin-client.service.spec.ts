@@ -130,26 +130,4 @@ describe('AdminClientService', () => {
     expect(req.request.params.get('model_version')).toBe('clip_onnx_v1');
     req.flush(mock);
   });
-
-  it('listAnnouncements sends GET /api/v1/admin/announcements', () => {
-    const mock = [{ id: 'ann1', title: 'Update', message: 'New version', severity: 'info' as const, is_active: true, created_at: '2026-01-01T00:00:00Z', version: null, starts_at: null, ends_at: null }];
-
-    service.listAnnouncements().subscribe(res => expect(res).toEqual(mock));
-
-    const req = http.expectOne('/api/v1/admin/announcements');
-    expect(req.request.method).toBe('GET');
-    req.flush(mock);
-  });
-
-  it('createAnnouncement sends POST /api/v1/admin/announcements', () => {
-    const body = { title: 'Maintenance', message: 'Scheduled downtime' };
-    const mock = { id: 'ann1', title: 'Maintenance', message: 'Scheduled downtime', severity: 'info' as const, is_active: true, created_at: '2026-01-01T00:00:00Z', version: null, starts_at: null, ends_at: null };
-
-    service.createAnnouncement(body).subscribe(res => expect(res).toEqual(mock));
-
-    const req = http.expectOne('/api/v1/admin/announcements');
-    expect(req.request.method).toBe('POST');
-    expect(req.request.body).toEqual(body);
-    req.flush(mock);
-  });
 });

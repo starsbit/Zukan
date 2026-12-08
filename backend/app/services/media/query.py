@@ -38,7 +38,6 @@ from backend.app.schemas import (
     MediaListState,
     MediaMetadataFilter,
     MediaTimeline,
-    MetadataListScope,
     NsfwFilter,
     RelatedMediaRead,
     SensitiveFilter,
@@ -183,7 +182,6 @@ class MediaQueryService:
         self, media: Media, *, related_posts: list[RelatedMediaRead] | None = None
     ) -> MediaDetail:
         is_favorited = await self._favorite_repo.get_favorite(media.id) is not None
-        favorite_count = 1 if is_favorited else 0
         tag_details = [
             TagWithConfidence(
                 name=item.tag.name,
@@ -217,7 +215,7 @@ class MediaQueryService:
             )
             for entity in media.entities
         ]
-        base = build_media_read(media, is_favorited, favorite_count)
+        base = build_media_read(media, is_favorited)
         return MediaDetail(
             **base.model_dump(),
             tag_details=tag_details,
@@ -293,9 +291,7 @@ class MediaQueryService:
             if media is None:
                 continue
             is_favorited = media.id in favorite_ids
-            base = build_media_read(
-                media, is_favorited, 1 if is_favorited else 0
-            )
+            base = build_media_read(media, is_favorited)
             related.append(
                 RelatedMediaRead(
                     **base.model_dump(),
@@ -358,7 +354,6 @@ class MediaQueryService:
         rows = rows[:page_size]
         media_ids = [row.id for row in rows]
         favorite_ids = await self._favorite_repo.get_favorited_ids(media_ids)
-        favorite_counts = {media_id: 1 for media_id in favorite_ids}
         tag_names_map = await self._fetch_tag_names(media_ids)
         next_cursor = self._build_next_cursor(rows, has_more, sort_by)
         return MediaCursorPage(
@@ -366,7 +361,7 @@ class MediaQueryService:
             next_cursor=next_cursor,
             has_more=has_more,
             page_size=page_size,
-            items=enrich_media(rows, favorite_ids, favorite_counts, tag_names_map),
+            items=enrich_media(rows, favorite_ids, tag_names_map),
         )
 
     async def get_timeline(
@@ -464,7 +459,6 @@ class MediaQueryService:
         *,
         q: str,
         limit: int,
-        scope: MetadataListScope = MetadataListScope.ACCESSIBLE,
     ) -> list[dict[str, int | str]]:
         query = q.strip()
         if not query:
@@ -474,7 +468,6 @@ class MediaQueryService:
             user=user,
             query=query,
             limit=limit,
-            scope=scope,
         )
 
     async def list_series_suggestions(
@@ -483,7 +476,6 @@ class MediaQueryService:
         *,
         q: str,
         limit: int,
-        scope: MetadataListScope = MetadataListScope.ACCESSIBLE,
     ) -> list[dict[str, int | str]]:
         query = q.strip()
         if not query:
@@ -493,7 +485,6 @@ class MediaQueryService:
             user=user,
             query=query,
             limit=limit,
-            scope=scope,
         )
 
     async def get_downloadable_media(

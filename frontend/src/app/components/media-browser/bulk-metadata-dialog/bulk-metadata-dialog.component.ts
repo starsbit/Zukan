@@ -209,11 +209,11 @@ export class BulkMetadataDialogComponent {
       );
     }
     if (key.endsWith('character_names')) {
-      return this.mediaClient.getCharacterSuggestions(query, 8, 'accessible').pipe(
+      return this.mediaClient.getCharacterSuggestions(query, 8).pipe(
         switchMap((items) => of(items.map((item: CharacterSuggestion) => item.name))),
       );
     }
-    return this.mediaClient.getSeriesSuggestions(query, 8, 'accessible').pipe(
+    return this.mediaClient.getSeriesSuggestions(query, 8).pipe(
       switchMap((items) => of(items.map((item: SeriesSuggestion) => item.name))),
     );
   }

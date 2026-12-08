@@ -1,8 +1,7 @@
 import uuid
-from datetime import datetime
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from backend.app.models.notifications import AppAnnouncement, Notification
+from backend.app.models.notifications import Notification
 
 
 class NotificationRepository:
@@ -59,43 +58,3 @@ class NotificationRepository:
             .scalars()
             .all()
         )
-
-
-class AppAnnouncementRepository:
-    def __init__(self, db: AsyncSession) -> None:
-        self.db = db
-
-    async def get_by_id(self, announcement_id: uuid.UUID) -> AppAnnouncement | None:
-        return (
-            await self.db.execute(select(AppAnnouncement).where(AppAnnouncement.id == announcement_id))
-        ).scalar_one_or_none()
-
-    async def list_active(self, now: datetime) -> list[AppAnnouncement]:
-        return (
-            await self.db.execute(
-                select(AppAnnouncement)
-                .where(
-                    AppAnnouncement.is_active == True,  # noqa: E712
-                    (AppAnnouncement.starts_at.is_(None)) | (AppAnnouncement.starts_at <= now),
-                    (AppAnnouncement.ends_at.is_(None)) | (AppAnnouncement.ends_at >= now),
-                )
-                .order_by(AppAnnouncement.created_at.desc())
-            )
-        ).scalars().all()
-
-    async def list_all(self, *, offset: int, limit: int) -> list[AppAnnouncement]:
-        return (
-            await self.db.execute(
-                select(AppAnnouncement).order_by(AppAnnouncement.created_at.desc()).offset(offset).limit(limit)
-            )
-        ).scalars().all()
-
-    async def count(self) -> int:
-        return (await self.db.execute(select(func.count()).select_from(AppAnnouncement))).scalar_one()
-
-    async def find_by_version(self, version: str) -> AppAnnouncement | None:
-        return (
-            await self.db.execute(
-                select(AppAnnouncement).where(AppAnnouncement.version == version).limit(1)
-            )
-        ).scalar_one_or_none()

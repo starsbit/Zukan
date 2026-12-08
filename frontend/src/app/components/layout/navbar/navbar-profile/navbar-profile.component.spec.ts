@@ -10,7 +10,7 @@ import { DemoModeService } from '../../../../services/demo-mode.service';
 import { NavbarProfileComponent } from './navbar-profile.component';
 
 describe('NavbarProfileComponent', () => {
-  const mediaService = { getAvatarUrl: (id: string) => of(`blob:${id}`) };
+  const mediaService = { buildThumbnailUrl: (id: string) => `/api/v1/media/${id}/thumbnail` };
   const makeUserStore = (isAdmin: boolean, avatarMediaId: string | null = null) => ({
     avatarMediaId: () => avatarMediaId,
     currentUser: () => ({
@@ -146,7 +146,13 @@ describe('NavbarProfileComponent', () => {
     fixture.detectChanges();
 
     const button = (fixture.nativeElement as HTMLElement).querySelector('button[aria-label="Profile"]')!;
-    expect(button.querySelector('img')?.getAttribute('src')).toBe('blob:m1');
+    const img = button.querySelector('img')!;
+    expect(img.getAttribute('src')).toBe('/api/v1/media/m1/thumbnail');
     expect(button.textContent?.trim()).toBe('');
+
+    img.dispatchEvent(new Event('error'));
+    fixture.detectChanges();
+    expect(button.querySelector('img')).toBeNull();
+    expect(button.textContent?.trim()).toBe('S');
   });
 });

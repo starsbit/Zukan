@@ -240,7 +240,7 @@ def series_names(media: Media) -> set[str]:
 
 
 def first_existing_media_image_path(media: Media) -> Path | None:
-    for attr in ("thumbnail_path", "poster_path", "filepath"):
+    for attr in ("thumbnail_path", "preview_path", "poster_path", "filepath"):
         raw_path = getattr(media, attr, None)
         if not raw_path:
             continue

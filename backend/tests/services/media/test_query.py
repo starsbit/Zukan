@@ -57,12 +57,11 @@ def test_media_metadata_filter_rejects_invalid_uploaded_range():
 
 
 @pytest.mark.asyncio
-async def test_list_media_skips_count_and_favorite_counts_when_include_total_false(fake_db, user):
+async def test_list_media_skips_count_when_include_total_false(fake_db, user):
     fake_db.execute = AsyncMock()
     service = MediaQueryService(fake_db)
     service._fetch_page_rows = AsyncMock(return_value=[])
     service._favorite_repo.get_favorited_ids = AsyncMock(return_value=set())
-    service._favorite_repo.get_favorite_counts = AsyncMock()
     service._fetch_tag_names = AsyncMock(return_value={})
 
     page = await service.list_media(
@@ -85,4 +84,3 @@ async def test_list_media_skips_count_and_favorite_counts_when_include_total_fal
 
     assert page.total is None
     fake_db.execute.assert_not_awaited()
-    service._favorite_repo.get_favorite_counts.assert_not_awaited()

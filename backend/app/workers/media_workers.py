@@ -7,7 +7,8 @@ import sys
 from typing import Any
 import uuid
 
-from sqlalchemy import select
+from PIL import Image as PILImage, ImageOps
+from sqlalchemy import or_, select
 
 from backend.app.config import settings
 from backend.app.database import AsyncSessionLocal
@@ -15,7 +16,7 @@ from backend.app.ml.embedding import embedding_backend
 from backend.app.ml.ocr import ocr_backend
 from backend.app.ml.tagger import tagger
 from backend.app.models.auth import User
-from backend.app.models.media import Media, TaggingStatus
+from backend.app.models.media import Media, MediaType, ProcessingStatus, TaggingStatus
 from backend.app.models.processing import (
     BatchStatus,
     BatchType,
@@ -34,9 +35,16 @@ from backend.app.services.processing import ProcessingService
 from backend.app.services.storage_gate import storage_gate
 from backend.app.services.tagger_settings import load_saved_tagger_backend
 from backend.app.services.tags import TagService
-from backend.app.storage.filesystem import current_filesystem
-from backend.app.storage.io import run_storage_read_io
+from backend.app.storage.filesystem import StorageUnavailable, current_filesystem
+from backend.app.storage.io import run_storage_io, run_storage_read_io
+from backend.app.utils.library_paths import resolve_media_path, stored_path
 from backend.app.utils.memory import release_freed_memory
+from backend.app.utils.storage import poster_path
+from backend.app.utils.thumbnails import (
+    _extract_video_poster,
+    extract_dominant_color,
+    generate_preview_and_color,
+)
 
 logger = logging.getLogger("backend.app")
 tag_queue: asyncio.Queue = asyncio.Queue()
@@ -487,3 +495,152 @@ async def _initialize_ml_services() -> None:
 
     startup_state.mark_ready()
     logger.info("Background ML startup completed successfully")
+
+
+def _generate_preview_assets_for_backfill(
+    media: Media,
+) -> tuple[str | None, int | None, int | None, str | None, str | None]:
+    if media.preview_path:
+        try:
+            existing_preview = resolve_media_path(media.preview_path)
+            if existing_preview.is_file():
+                with PILImage.open(existing_preview) as raw_img:
+                    img = ImageOps.exif_transpose(raw_img)
+                    color = extract_dominant_color(img)
+                    return (
+                        media.preview_path,
+                        media.preview_width or img.width,
+                        media.preview_height or img.height,
+                        color,
+                        None,
+                    )
+        except StorageUnavailable:
+            raise
+        except (OSError, ValueError):
+            pass
+
+    media_type_val = getattr(media.media_type, "value", media.media_type)
+    if media_type_val in (MediaType.GIF.value, MediaType.VIDEO.value) and media.poster_path:
+        try:
+            poster = resolve_media_path(media.poster_path)
+            if poster.is_file():
+                preview_key, preview_w, preview_h, color = generate_preview_and_color(
+                    poster, media.id
+                )
+                return preview_key, preview_w, preview_h, color, None
+        except StorageUnavailable:
+            raise
+        except (OSError, ValueError):
+            pass
+
+    try:
+        orig = resolve_media_path(media.filepath)
+    except StorageUnavailable:
+        raise
+    except (OSError, ValueError):
+        return None, None, None, None, None
+
+    if not orig.is_file():
+        return None, None, None, None, None
+
+    if media_type_val == MediaType.VIDEO.value:
+        poster = _extract_video_poster(orig, poster_path(media.id))
+        if poster is None:
+            return None, None, None, None, None
+        preview_key, preview_w, preview_h, color = generate_preview_and_color(
+            poster, media.id
+        )
+        return preview_key, preview_w, preview_h, color, stored_path(poster)
+
+    preview_key, preview_w, preview_h, color = generate_preview_and_color(orig, media.id)
+    return preview_key, preview_w, preview_h, color, None
+
+
+async def _run_preview_backfill_batch(
+    failed_ids: set[uuid.UUID],
+    *,
+    batch_size: int = 5,
+    item_delay_seconds: float = 0.5,
+) -> tuple[int, int]:
+    session_local = _main_dep("AsyncSessionLocal", AsyncSessionLocal)
+    async with session_local() as db:
+        stmt = (
+            select(Media.id)
+            .where(
+                Media.deleted_at.is_(None),
+                Media.file_status == "available",
+                or_(Media.preview_path.is_(None), Media.dominant_color.is_(None)),
+            )
+            .order_by(Media.uploaded_at.desc(), Media.id.asc())
+        )
+        if failed_ids:
+            stmt = stmt.where(Media.id.notin_(failed_ids))
+        candidate_ids = list((await db.execute(stmt.limit(batch_size))).scalars().all())
+
+    if not candidate_ids:
+        return 0, 0
+
+    processed = 0
+    for idx, media_id in enumerate(candidate_ids):
+        if idx > 0 and item_delay_seconds > 0:
+            await asyncio.sleep(item_delay_seconds)
+        async with storage_gate.operation(writer=True, wait_for_storage=False):
+            async with session_local() as db:
+                media = await db.get(Media, media_id)
+                if (
+                    media is None
+                    or media.deleted_at is not None
+                    or media.file_status != "available"
+                ):
+                    continue
+                if media.preview_path is not None and media.dominant_color is not None:
+                    continue
+                (
+                    preview_key,
+                    preview_w,
+                    preview_h,
+                    color,
+                    generated_poster_key,
+                ) = await run_storage_io(_generate_preview_assets_for_backfill, media)
+                if preview_key is not None and color is not None:
+                    media.preview_path = preview_key
+                    media.preview_width = preview_w
+                    media.preview_height = preview_h
+                    media.dominant_color = color
+                    if generated_poster_key and not media.poster_path:
+                        media.poster_path = generated_poster_key
+                        media.poster_status = ProcessingStatus.DONE
+                    await db.commit()
+                    processed += 1
+                else:
+                    failed_ids.add(media_id)
+        release_freed_memory()
+    return len(candidate_ids), processed
+
+
+async def preview_backfill_worker(
+    interval_seconds: float = 60.0,
+    item_delay_seconds: float = 0.5,
+    batch_size: int = 5,
+) -> None:
+    failed_ids: set[uuid.UUID] = set()
+    while True:
+        try:
+            fetched, processed = await _run_preview_backfill_batch(
+                failed_ids,
+                batch_size=batch_size,
+                item_delay_seconds=item_delay_seconds,
+            )
+            if processed:
+                logger.info("Preview backfill processed=%s", processed)
+            if fetched >= batch_size:
+                continue
+            await asyncio.sleep(interval_seconds)
+        except StorageUnavailable:
+            logger.warning("Preview backfill deferred; library storage unavailable")
+            await asyncio.sleep(15.0)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Preview backfill run failed")
+            await asyncio.sleep(interval_seconds)

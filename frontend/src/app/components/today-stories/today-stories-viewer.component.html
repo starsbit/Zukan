@@ -102,6 +102,7 @@
                 #videoElement
                 class="stories-viewer__media"
                 [src]="mediaUrl()!"
+                [poster]="posterUrl()"
                 [attr.aria-label]="item.original_filename ?? item.filename"
                 autoplay
                 controls
@@ -112,12 +113,14 @@
                 (pause)="onVideoPause()"
                 (play)="onVideoPlay()"
                 (ended)="onVideoEnded()"
+                (error)="onMediaError()"
               ></video>
             } @else {
               <img
                 class="stories-viewer__media stories-viewer__media--clickable"
                 [src]="mediaUrl()!"
                 [alt]="item.original_filename ?? item.filename"
+                (error)="onMediaError()"
                 (click)="openActive()"
               >
             }

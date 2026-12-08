@@ -103,8 +103,3 @@ class TagRenameRequest(BaseModel):
 
 class NameRenameRequest(BaseModel):
     new_name: str = Field(min_length=1, max_length=512, description="New name for the character or series.")
-
-
-class MetadataListScope(str, Enum):
-    ACCESSIBLE = "accessible"
-    OWNER = "owner"

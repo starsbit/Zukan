@@ -252,3 +252,87 @@ async def test_oidc_callback_rejects_wrong_identity(owner_client, monkeypatch, c
         assert response.status_code == 303
         assert response.headers["location"] == "/login?sso=failed&returnUrl=%2F"
         assert await db.scalar(select(AuthExchange)) is None
+
+
+@pytest.mark.asyncio
+async def test_scoped_media_cookie_lifecycle_and_asset_auth(
+    owner_client, monkeypatch, tmp_path
+):
+    from backend.app.models.media import Media, MediaType, ProcessingStatus, TaggingStatus
+
+    client, maker = owner_client
+    setup_res = await client.post(
+        "/api/v1/auth/setup",
+        json={
+            "username": "owner",
+            "password": "a-password-123",
+            "setup_token": "test-owner-setup",
+        },
+    )
+    assert setup_res.status_code == 200
+    assert "zukan_media_token" in setup_res.cookies
+    tokens = setup_res.json()
+
+    media_file = tmp_path / "pic.webp"
+    media_file.write_bytes(b"webp-data")
+    monkeypatch.setattr(settings, "storage_dir", tmp_path)
+    monkeypatch.setattr(settings, "library_paths_relative", False)
+
+    media_id = uuid.uuid4()
+    async with maker() as db:
+        db.add(
+            Media(
+                id=media_id,
+                filename="pic.webp",
+                original_filename="pic.webp",
+                filepath=str(media_file),
+                file_size=9,
+                sha256="b" * 64,
+                mime_type="image/webp",
+                media_type=MediaType.IMAGE,
+                tagging_status=TaggingStatus.DONE,
+                thumbnail_status=ProcessingStatus.DONE,
+                poster_status=ProcessingStatus.NOT_APPLICABLE,
+                captured_at=datetime.now(UTC),
+                version=1,
+            )
+        )
+        await db.commit()
+
+    # Scoped media cookie cannot be used as Bearer token on regular API endpoints.
+    media_cookie = setup_res.cookies.get("zukan_media_token")
+    assert media_cookie
+    assert (
+        await client.get("/api/v1/me", headers={"Authorization": f"Bearer {media_cookie}"})
+    ).status_code == 401
+
+    # Cookie authenticates /api/v1/media/{id}/preview without Bearer header.
+    client.cookies.clear()
+    client.cookies.set("zukan_media_token", media_cookie, path="/api/v1/media")
+    asset_res = await client.get(f"/api/v1/media/{media_id}/preview")
+    assert asset_res.status_code == 200
+
+    # POST /auth/media-session requires Bearer access token and refreshes cookie.
+    client.cookies.clear()
+    assert (await client.post("/api/v1/auth/media-session")).status_code == 401
+    session_res = await client.post("/api/v1/auth/media-session", headers=bearer(tokens))
+    assert session_res.status_code == 200
+    assert session_res.headers["cache-control"] == "no-store"
+    assert session_res.json()["expires_in"] == settings.access_token_expire_minutes * 60
+    assert "zukan_media_token" in session_res.cookies
+
+    # Logout clears the scoped media cookie and revokes session.
+    logout_res = await client.post(
+        "/api/v1/auth/logout", json={"refresh_token": tokens["refresh_token"]}
+    )
+    assert logout_res.status_code == 204
+    assert any(
+        "zukan_media_token=" in h and "Max-Age=0" in h
+        for h in logout_res.headers.get_list("set-cookie")
+    )
+    assert (
+        await client.get(
+            f"/api/v1/media/{media_id}/preview",
+            cookies={"zukan_media_token": media_cookie},
+        )
+    ).status_code == 401

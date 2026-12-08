@@ -59,7 +59,6 @@ function makeMedia(id = 'm1', overrides: Partial<MediaRead> = {}): MediaRead {
     poster_status: ProcessingStatus.NOT_APPLICABLE,
     ocr_text: 'Excalibur',
     is_favorited: false,
-    favorite_count: 0,
     ...overrides,
   };
 }
@@ -108,24 +107,33 @@ describe('MediaInspectorDialogComponent', () => {
 
   async function createComponent(overrides?: {
     get?: ReturnType<typeof vi.fn>;
-    getFileUrl?: ReturnType<typeof vi.fn>;
+    buildFileUrl?: ReturnType<typeof vi.fn>;
     update?: ReturnType<typeof vi.fn>;
     getLibraryClassificationSuggestions?: ReturnType<typeof vi.fn>;
     recordLibraryClassificationFeedbackBulk?: ReturnType<typeof vi.fn>;
-    getThumbnailUrl?: ReturnType<typeof vi.fn>;
-    getPosterUrl?: ReturnType<typeof vi.fn>;
+    buildThumbnailUrl?: ReturnType<typeof vi.fn>;
+    buildPosterUrl?: ReturnType<typeof vi.fn>;
     toggleFavorite?: ReturnType<typeof vi.fn>;
     items?: MediaRead[];
     isMobile?: boolean;
   }) {
     const mediaService = {
       get: overrides?.get ?? vi.fn((id: string) => of(makeDetail(id))),
-      getFileUrl: overrides?.getFileUrl ?? vi.fn((id: string) => of(`blob:${id}`)),
+      buildFileUrl: overrides?.buildFileUrl ?? vi.fn((id: string, version?: number | null) =>
+        `/api/v1/media/${id}/file${version != null ? `?v=${version}` : ''}`,
+      ),
       update: overrides?.update ?? vi.fn((id: string, body: unknown) => of(makeDetail(id, body as Partial<MediaDetail>))),
       getCharacterSuggestions: vi.fn(() => of([{ name: 'Rin Tohsaka', media_count: 7 }])),
       getSeriesSuggestions: vi.fn(() => of([{ name: 'Fate/zero', media_count: 5 }])),
-      getThumbnailUrl: overrides?.getThumbnailUrl ?? vi.fn((id: string) => of(`blob:thumb:${id}`)),
-      getPosterUrl: overrides?.getPosterUrl ?? vi.fn((id: string) => of(`blob:poster:${id}`)),
+      buildThumbnailUrl: overrides?.buildThumbnailUrl ?? vi.fn((id: string, version?: number | null) =>
+        `/api/v1/media/${id}/thumbnail${version != null ? `?v=${version}` : ''}`,
+      ),
+      buildPosterUrl: overrides?.buildPosterUrl ?? vi.fn((id: string, version?: number | null) =>
+        `/api/v1/media/${id}/poster${version != null ? `?v=${version}` : ''}`,
+      ),
+      buildPreviewUrl: vi.fn((id: string, version?: number | null) =>
+        `/api/v1/media/${id}/preview${version != null ? `?v=${version}` : ''}`,
+      ),
       getLibraryClassificationSuggestions: overrides?.getLibraryClassificationSuggestions ?? vi.fn(() => of({
         suggested_characters: [],
         suggested_series: [],
@@ -140,7 +148,6 @@ describe('MediaInspectorDialogComponent', () => {
           of({
             ...media,
             is_favorited: !media.is_favorited,
-            favorite_count: Math.max(0, (media.favorite_count ?? 0) + (media.is_favorited ? -1 : 1)),
           }),
         ),
     };
@@ -244,7 +251,7 @@ describe('MediaInspectorDialogComponent', () => {
     const { fixture, mediaService } = await createComponent();
 
     expect(mediaService.get).toHaveBeenCalledWith('m1');
-    expect(mediaService.getFileUrl).toHaveBeenCalledWith('m1');
+    expect(mediaService.buildFileUrl).toHaveBeenCalledWith('m1', 1);
     expect(mediaService.getLibraryClassificationSuggestions).not.toHaveBeenCalled();
     expect(fixture.nativeElement.textContent).toContain('Summary');
     expect(fixture.nativeElement.textContent).toContain('Upload');
@@ -256,7 +263,7 @@ describe('MediaInspectorDialogComponent', () => {
     expect(fixture.nativeElement.textContent).toContain('Tags');
     expect(fixture.nativeElement.textContent).toContain('White Hair');
     expect(fixture.nativeElement.textContent).toContain('Detected text');
-    expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('blob:m1');
+    expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('/api/v1/media/m1/file?v=1');
   });
 
   it('renders related posts with previews and opens them from the inspector', async () => {
@@ -278,13 +285,13 @@ describe('MediaInspectorDialogComponent', () => {
     await fixture.whenStable();
     fixture.detectChanges();
 
-    expect(mediaService.getThumbnailUrl).toHaveBeenCalledWith('m3');
+    expect(mediaService.buildThumbnailUrl).toHaveBeenCalledWith('m3', 1);
     expect(fixture.nativeElement.textContent).toContain('Related Posts');
     expect(fixture.nativeElement.textContent).toContain('Related Original.jpg');
     expect(fixture.nativeElement.textContent).toContain('88%');
     expect(
       fixture.nativeElement.querySelector('.inspector-related-post__preview img')?.getAttribute('src'),
-    ).toBe('blob:thumb:m3');
+    ).toBe('/api/v1/media/m3/thumbnail?v=1');
 
     const relatedButton = fixture.nativeElement.querySelector(
       'button[aria-label="Open related post Related Original.jpg"]',
@@ -305,11 +312,17 @@ describe('MediaInspectorDialogComponent', () => {
     };
     const { fixture } = await createComponent({
       get: vi.fn(() => of(makeDetail('m1', { related_posts: [related] }))),
-      getThumbnailUrl: vi.fn(() => throwError(() => new Error('missing thumbnail'))),
     });
 
     fixture.detectChanges();
     await fixture.whenStable();
+    fixture.detectChanges();
+
+    const relatedImg = fixture.nativeElement.querySelector(
+      '.inspector-related-post__preview img',
+    ) as HTMLImageElement | null;
+    expect(relatedImg).not.toBeNull();
+    relatedImg!.dispatchEvent(new Event('error'));
     fixture.detectChanges();
 
     expect(fixture.nativeElement.textContent).toContain('Related Posts');
@@ -435,24 +448,36 @@ describe('MediaInspectorDialogComponent', () => {
     ]);
   });
 
-  it('renders videos with native controls', async () => {
+  it('renders videos with native controls and locked version poster/src across metadata updates', async () => {
     const { fixture } = await createComponent({
-      items: [makeMedia('m1', { media_type: MediaType.VIDEO })],
+      items: [makeMedia('m1', { media_type: MediaType.VIDEO, poster_status: ProcessingStatus.DONE, version: 2 })],
       get: vi.fn(() => of(makeDetail('m1', {
         media_type: MediaType.VIDEO,
         poster_status: ProcessingStatus.DONE,
+        version: 2,
         metadata: {
           ...makeMedia('m1').metadata,
           duration_seconds: 90,
           mime_type: 'video/mp4',
         },
       }))),
-      getFileUrl: vi.fn(() => of('blob:video')),
+      toggleFavorite: vi.fn((media: MediaRead) => of({ ...media, is_favorited: !media.is_favorited, version: media.version + 1 })),
     });
 
     const video = fixture.nativeElement.querySelector('video') as HTMLVideoElement | null;
     expect(video).not.toBeNull();
     expect(video?.controls).toBe(true);
+    expect(video?.getAttribute('src')).toBe('/api/v1/media/m1/file?v=2');
+    expect(video?.getAttribute('poster')).toBe('/api/v1/media/m1/poster?v=2');
+
+    const favoriteButton = fixture.nativeElement.querySelector(
+      'button[aria-label="Add to favorites"]',
+    ) as HTMLButtonElement;
+    favoriteButton.click();
+    fixture.detectChanges();
+
+    expect(video?.getAttribute('src')).toBe('/api/v1/media/m1/file?v=2');
+    expect(video?.getAttribute('poster')).toBe('/api/v1/media/m1/poster?v=2');
   });
 
   it('shows a desktop favorite button and toggles favorites from it', async () => {
@@ -1150,11 +1175,15 @@ describe('MediaInspectorDialogComponent', () => {
   it('shows save errors and load failures without crashing', async () => {
     const { fixture, mediaService } = await createComponent({
       get: vi.fn(() => throwError(() => new Error('detail failed'))),
-      getFileUrl: vi.fn(() => throwError(() => new Error('file failed'))),
       update: vi.fn(() => throwError(() => ({ status: 409 }))),
     });
 
     expect(fixture.nativeElement.textContent).toContain('Unable to load');
+
+    const img = fixture.nativeElement.querySelector('img.inspector-media--image') as HTMLImageElement | null;
+    img?.dispatchEvent(new Event('error'));
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Unable to load the media file.');
 
     fixture.componentInstance.save();
     expect(mediaService.update).toHaveBeenCalledTimes(1);

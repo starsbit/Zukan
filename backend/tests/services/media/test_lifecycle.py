@@ -64,7 +64,7 @@ async def test_purge_media_record_deletes_db_row_and_files(fake_db, stub_query, 
         await service.purge_media_record(media)
 
         repo.delete.assert_awaited_once_with(media)
-        delete_files.assert_called_once_with(media.filepath, media.poster_path, media.thumbnail_path)
+        delete_files.assert_called_once_with(media.filepath, media.poster_path, media.thumbnail_path, media.preview_path)
 
 @pytest.mark.asyncio
 async def test_batch_purge_media_uses_payload_ids(fake_db, stub_query, user):

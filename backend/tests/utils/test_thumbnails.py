@@ -9,7 +9,14 @@ import pytest
 from PIL import Image
 
 from backend.app.models.media import MediaType
-from backend.app.utils.thumbnails import generate_poster_and_thumbnail, generate_thumbnail, get_media_dimensions
+from backend.app.utils.thumbnails import (
+    extract_dominant_color,
+    generate_media_assets,
+    generate_poster_and_thumbnail,
+    generate_preview_and_color,
+    generate_thumbnail,
+    get_media_dimensions,
+)
 
 
 def test_generate_thumbnail_and_dimensions(tmp_path):
@@ -117,3 +124,56 @@ def test_new_nas_previews_can_be_reopened_from_stored_paths(tmp_path, monkeypatc
             persisted = stored_path(path)
             with Image.open(resolve_media_path(persisted)) as reopened:
                 reopened.load()
+
+
+def test_extract_dominant_color_and_generate_preview_no_upscale(tmp_path, monkeypatch):
+    from backend.app.config import settings
+    from backend.app.utils.library_paths import resolve_media_path
+
+    monkeypatch.setattr(settings, "storage_dir", tmp_path)
+    monkeypatch.setattr(settings, "library_paths_relative", False)
+
+    solid = Image.new("RGB", (64, 64), (18, 52, 86))
+    color = extract_dominant_color(solid)
+    assert color.startswith("#") and len(color) == 7 and color == color.lower()
+    assert color == "#123456"
+
+    small_id = uuid.uuid4()
+    small_src = tmp_path / f"{small_id}.png"
+    Image.new("RGBA", (320, 180), (200, 10, 20, 128)).save(small_src)
+    key, width, height, dom = generate_preview_and_color(small_src, small_id, max_edge=960)
+    assert key is not None
+    assert (width, height) == (320, 180)
+    assert dom == "#c80a14"
+    with Image.open(resolve_media_path(key)) as reopened:
+        assert reopened.format == "WEBP"
+        assert reopened.mode == "RGBA"
+        assert reopened.size == (320, 180)
+
+    large_id = uuid.uuid4()
+    large_src = tmp_path / f"{large_id}.jpg"
+    Image.new("RGB", (1920, 960), (10, 200, 30)).save(large_src)
+    key2, width2, height2, dom2 = generate_preview_and_color(large_src, large_id, max_edge=960)
+    assert key2 is not None
+    assert (width2, height2) == (960, 480)
+    assert dom2.startswith("#") and len(dom2) == 7
+
+
+def test_generate_media_assets_for_image_and_gif(tmp_path, monkeypatch):
+    from backend.app.config import settings
+
+    monkeypatch.setattr(settings, "storage_dir", tmp_path)
+    monkeypatch.setattr(settings, "library_paths_relative", True)
+    monkeypatch.setattr(settings, "generated_files_dir", ".zukan")
+
+    gid = uuid.uuid4()
+    gif = tmp_path / f"{gid.hex}.gif"
+    Image.new("RGB", (40, 20), color="blue").save(
+        gif, save_all=True, append_images=[Image.new("RGB", (40, 20), color="green")]
+    )
+    assets = generate_media_assets(str(gif), MediaType.GIF, gid)
+    assert assets.poster_path is not None and assets.poster_path.endswith(".webp")
+    assert assets.thumbnail_path is not None and assets.thumbnail_path.endswith(".webp")
+    assert assets.preview_path is not None and assets.preview_path.endswith(".webp")
+    assert (assets.preview_width, assets.preview_height) == (40, 20)
+    assert assets.dominant_color is not None and assets.dominant_color.startswith("#")

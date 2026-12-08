@@ -4,7 +4,6 @@ from sqlalchemy import select
 from backend.app.models.relations import MediaEntity, MediaEntityType, OwnedEntity
 from backend.app.repositories.relations import MediaEntityRepository
 from backend.app.repositories.tags import TagRepository
-from backend.app.schemas import MetadataListScope
 from backend.app.services.relations import RelationService
 from backend.app.services.tags import TagService
 

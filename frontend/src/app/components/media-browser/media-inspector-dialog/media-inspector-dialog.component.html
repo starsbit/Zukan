@@ -112,12 +112,14 @@
             <video
               class="inspector-media"
               [src]="mediaUrl()!"
+              [poster]="posterUrl()"
               [attr.aria-label]="title()"
               controls
               autoplay
               loop
               playsinline
               preload="metadata"
+              (error)="onMediaFileError()"
             ></video>
           } @else {
             <img
@@ -129,6 +131,7 @@
               [class.inspector-media--zoomable]="!isMobile() && zoom() <= 1"
               [attr.draggable]="mediaDraggable()"
               (dragstart)="onMediaDragStart($event)"
+              (error)="onMediaFileError()"
               [style.transform]="imageTransform()"
             />
           }
@@ -576,7 +579,7 @@
                 >
                   <span class="inspector-related-post__preview">
                     @if (relatedPostPreviewUrl(post); as previewUrl) {
-                      <img [src]="previewUrl" [alt]="relatedPostTitle(post)" loading="lazy" />
+                      <img [src]="previewUrl" [alt]="relatedPostTitle(post)" loading="lazy" (error)="onRelatedPreviewError(post.id)" />
                     } @else {
                       <mat-icon aria-hidden="true">{{
                         relatedPostPreviewFailed(post) ? 'image_not_supported' : 'image'

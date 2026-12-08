@@ -23,7 +23,6 @@ def build_media_metadata(media: Media) -> MediaMetadata:
 def build_media_read(
     media: Media,
     is_favorited: bool,
-    favorite_count: int = 0,
     tag_names: list[str] | None = None,
 ) -> MediaRead:
     return MediaRead(
@@ -51,13 +50,23 @@ def build_media_read(
         uploaded_at=media.uploaded_at,
         deleted_at=media.deleted_at,
         is_favorited=is_favorited,
-        favorite_count=favorite_count,
+        preview_width=getattr(media, "preview_width", None),
+        preview_height=getattr(media, "preview_height", None),
+        dominant_color=getattr(media, "dominant_color", None),
+        has_preview=bool(getattr(media, "preview_path", None)),
     )
 
 
-def enrich_media(rows: list[Media], favorited: set[uuid.UUID], counts: dict[uuid.UUID, int] | None = None, tag_names_map: dict[uuid.UUID, list[str]] | None = None) -> list[MediaRead]:
-    counts = counts or {}
+def enrich_media(
+    rows: list[Media],
+    favorited: set[uuid.UUID],
+    tag_names_map: dict[uuid.UUID, list[str]] | None = None,
+) -> list[MediaRead]:
     return [
-        build_media_read(row, row.id in favorited, counts.get(row.id, 0), tag_names_map.get(row.id, []) if tag_names_map is not None else None)
+        build_media_read(
+            row,
+            row.id in favorited,
+            tag_names_map.get(row.id, []) if tag_names_map is not None else None,
+        )
         for row in rows
     ]

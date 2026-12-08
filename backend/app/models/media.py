@@ -89,6 +89,10 @@ class Media(Base):
         nullable=False,
         default=ProcessingStatus.PENDING,
     )
+    preview_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    preview_width: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    preview_height: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    dominant_color: Mapped[str | None] = mapped_column(String(7), nullable=True)
     ocr_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     ocr_text_override: Mapped[str | None] = mapped_column(Text, nullable=True)
     metadata_review_dismissed: Mapped[bool] = mapped_column(

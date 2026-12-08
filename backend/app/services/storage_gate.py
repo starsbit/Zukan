@@ -186,7 +186,7 @@ class StorageMiddleware:
             "OPTIONS",
         ) and path.startswith("/api/v1/media")
         asset_read = path.startswith(("/api/v1/media", "/api/v1/albums")) and (
-            path.endswith(("/file", "/thumbnail", "/poster", "/download"))
+            path.endswith(("/file", "/preview", "/thumbnail", "/poster", "/download"))
         )
         from starlette.responses import JSONResponse
 

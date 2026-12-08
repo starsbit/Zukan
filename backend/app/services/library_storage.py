@@ -33,10 +33,10 @@ from backend.app.utils.library_paths import (
 )
 from backend.app.utils.media_detection import resolve_supported_media_type
 from backend.app.utils.media_metadata import extract_media_metadata
-from backend.app.utils.thumbnails import generate_poster_and_thumbnail
+from backend.app.utils.thumbnails import generate_media_assets
 
 logger = logging.getLogger(__name__)
-PATH_FIELDS = ("filepath", "thumbnail_path", "poster_path")
+PATH_FIELDS = ("filepath", "thumbnail_path", "poster_path", "preview_path")
 REJECTED_DIR = "rejected"
 INGEST_SETTLE_SECONDS = 10
 job_tasks: set[asyncio.Task] = set()
@@ -263,7 +263,11 @@ async def build_manifest(db):
                 raise ValueError(f"Source content changed; scan and review it before migration: {relative}")
             destination = relative
             if field != 'filepath':
-                folder = 'thumbnails' if field == 'thumbnail_path' else 'posters'
+                folder = {
+                    'thumbnail_path': 'thumbnails',
+                    'poster_path': 'posters',
+                    'preview_path': 'previews',
+                }[field]
                 destination = f'{settings.generated_files_dir}/{folder}/{media.id.hex[:2]}/{media.id.hex}{path.suffix}'
             entries.append({'media_id': str(media.id), 'field': field, 'source': relative,
                             'destination': destination, 'size': size, 'sha256': digest,
@@ -462,10 +466,9 @@ async def build_media(
     media_id, path: Path, relative: str, supported, size, digest, mtime_ns, mtime, original_filename,
 ):
     metadata = await run_storage_io(extract_media_metadata, str(path), supported.media_type)
-    poster, thumb = await run_storage_io(
-        generate_poster_and_thumbnail, str(path), supported.media_type, media_id
+    assets = await run_storage_io(
+        generate_media_assets, str(path), supported.media_type, media_id
     )
-    root = root_path()
     return Media(
         id=media_id,
         filename=Path(relative).name,
@@ -482,10 +485,14 @@ async def build_media(
         frame_count=metadata.frame_count,
         captured_at=datetime.fromtimestamp(mtime, timezone.utc),
         tagging_status=TaggingStatus.PENDING,
-        thumbnail_path=str(thumb.relative_to(root)) if thumb else None,
-        poster_path=str(poster.relative_to(root)) if poster else None,
-        thumbnail_status=ProcessingStatus.DONE if thumb else ProcessingStatus.FAILED,
-        poster_status=ProcessingStatus.DONE if poster else ProcessingStatus.NOT_APPLICABLE,
+        thumbnail_path=assets.thumbnail_path,
+        poster_path=assets.poster_path,
+        preview_path=assets.preview_path,
+        preview_width=assets.preview_width,
+        preview_height=assets.preview_height,
+        dominant_color=assets.dominant_color,
+        thumbnail_status=ProcessingStatus.DONE if assets.thumbnail_path else ProcessingStatus.FAILED,
+        poster_status=ProcessingStatus.DONE if assets.poster_path else ProcessingStatus.NOT_APPLICABLE,
         file_status="available",
     )
 
@@ -504,7 +511,7 @@ async def scan_library(queue, *, verify_contents: bool = True):
             derivative_paths = {
                 getattr(m, f)
                 for m in records
-                for f in ("thumbnail_path", "poster_path")
+                for f in ("thumbnail_path", "poster_path", "preview_path")
             }
             discovered = await run_storage_io(
                 scan_files, current_filesystem(), settings.generated_files_dir,
@@ -609,8 +616,8 @@ async def accept_changed_file(db, media_id, queue):
         metadata = await run_storage_io(
             extract_media_metadata, str(path), supported.media_type
         )
-        poster, thumb = await run_storage_io(
-            generate_poster_and_thumbnail, str(path), supported.media_type, media.id
+        assets = await run_storage_io(
+            generate_media_assets, str(path), supported.media_type, media.id
         )
         media.sha256, media.file_size = (digest, size)
         media.source_mtime_ns = None
@@ -623,13 +630,17 @@ async def accept_changed_file(db, media_id, queue):
             metadata.duration_seconds,
             metadata.frame_count,
         )
-        media.thumbnail_path = str(thumb.relative_to(root_path())) if thumb else None
-        media.poster_path = str(poster.relative_to(root_path())) if poster else None
+        media.thumbnail_path = assets.thumbnail_path
+        media.poster_path = assets.poster_path
+        media.preview_path = assets.preview_path
+        media.preview_width = assets.preview_width
+        media.preview_height = assets.preview_height
+        media.dominant_color = assets.dominant_color
         media.thumbnail_status = (
-            ProcessingStatus.DONE if thumb else ProcessingStatus.FAILED
+            ProcessingStatus.DONE if assets.thumbnail_path else ProcessingStatus.FAILED
         )
         media.poster_status = (
-            ProcessingStatus.DONE if poster else ProcessingStatus.NOT_APPLICABLE
+            ProcessingStatus.DONE if assets.poster_path else ProcessingStatus.NOT_APPLICABLE
         )
         media.file_status, media.tagging_status = ("available", TaggingStatus.PENDING)
         media.ocr_text = None

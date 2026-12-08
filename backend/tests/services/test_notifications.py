@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from backend.app.errors.error import AppError
 from backend.app.models.auth import User
-from backend.app.models.notifications import AnnouncementSeverity, AppAnnouncement, Notification, NotificationType
+from backend.app.models.notifications import Notification, NotificationType
 from backend.app.services.notifications import NotificationService
 from backend.tests.services.conftest import ScalarResult
 

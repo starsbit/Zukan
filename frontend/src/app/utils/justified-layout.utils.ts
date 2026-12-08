@@ -73,8 +73,8 @@ export function gridGap(contentWidth: number): number {
 }
 
 export function aspectRatioForMedia(media: MediaRead): number {
-  const width = media.metadata.width ?? 1;
-  const height = media.metadata.height ?? 1;
+  const width = media.preview_width ?? media.metadata.width ?? 1;
+  const height = media.preview_height ?? media.metadata.height ?? 1;
   return Math.max(width, 1) / Math.max(height, 1);
 }
 

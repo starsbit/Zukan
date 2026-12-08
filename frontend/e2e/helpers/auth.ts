@@ -116,6 +116,11 @@ export async function seedAuthenticatedSession(
     });
   });
 
+  await page.unroute('**/api/v1/auth/media-session**').catch(() => undefined);
+  await page.route('**/api/v1/auth/media-session**', async (route) => {
+    await route.fulfill({ json: { expires_in: 900 } });
+  });
+
   await page.unroute('**/api/v1/media/search**').catch(() => undefined);
   await page.route('**/api/v1/media/search**', async (route) => {
     await route.fulfill({

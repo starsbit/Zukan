@@ -21,14 +21,14 @@ export class AuthClientService {
     return this.http.get<AuthConfiguration>(`${this.base}/api/v1/auth/config`);
   }
   demo(): Observable<TokenResponse> {
-    return this.http.post<TokenResponse>(`${this.base}/api/v1/auth/demo`, {});
+    return this.http.post<TokenResponse>(`${this.base}/api/v1/auth/demo`, {}, { withCredentials: true });
   }
   setup(username: string, password: string, setup_token: string): Observable<TokenResponse> {
-    return this.http.post<TokenResponse>(`${this.base}/api/v1/auth/setup`, {
-      username,
-      password,
-      setup_token,
-    });
+    return this.http.post<TokenResponse>(
+      `${this.base}/api/v1/auth/setup`,
+      { username, password, setup_token },
+      { withCredentials: true },
+    );
   }
   startSso(returnUrl: string, replaceHistory = false): void {
     const url = `${this.base}/api/v1/auth/oidc/start?return_url=${encodeURIComponent(returnUrl)}`;
@@ -53,14 +53,27 @@ export class AuthClientService {
       .set('remember_me', String(body.remember_me ?? false));
     return this.http.post<TokenResponse>(`${this.base}/api/v1/auth/login`, form.toString(), {
       headers: new HttpHeaders({ 'Content-Type': 'application/x-www-form-urlencoded' }),
+      withCredentials: true,
     });
   }
 
   refresh(body: RefreshTokenRequest): Observable<TokenResponse> {
-    return this.http.post<TokenResponse>(`${this.base}/api/v1/auth/refresh`, body);
+    return this.http.post<TokenResponse>(`${this.base}/api/v1/auth/refresh`, body, {
+      withCredentials: true,
+    });
   }
 
   logout(body: RefreshTokenRequest): Observable<void> {
-    return this.http.post<void>(`${this.base}/api/v1/auth/logout`, body);
+    return this.http.post<void>(`${this.base}/api/v1/auth/logout`, body, {
+      withCredentials: true,
+    });
+  }
+
+  createMediaSession(): Observable<{ expires_in: number }> {
+    return this.http.post<{ expires_in: number }>(
+      `${this.base}/api/v1/auth/media-session`,
+      {},
+      { withCredentials: true },
+    );
   }
 }

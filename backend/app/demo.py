@@ -9,6 +9,7 @@ ALLOWED_WRITE_PATHS = {
     "/api/v1/auth/demo",
     "/api/v1/auth/refresh",
     "/api/v1/auth/logout",
+    "/api/v1/auth/media-session",
 }
 BLOCKED_READ_PATHS = (
     re.compile(r"^/api/v1/admin(/|$)"),

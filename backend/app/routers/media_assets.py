@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
+import urllib.parse
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -10,17 +12,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.app.config import settings
 from backend.app.database import get_db
 from backend.app.errors.error import AppError
-from backend.app.errors.media import poster_not_available, thumbnail_not_available
+from backend.app.errors.media import (
+    poster_not_available,
+    preview_not_available,
+    thumbnail_not_available,
+)
 from backend.app.models.auth import User
-from backend.app.routers.deps import current_user
+from backend.app.models.media import MediaType
+from backend.app.routers.deps import get_current_user_for_media_asset
 from backend.app.schemas import error_responses
 from backend.app.services.media.query import MediaQueryService
 from backend.app.services.storage_gate import storage_gate
 from backend.app.storage.filesystem import StorageUnavailable
 from backend.app.storage.io import run_storage_read_io
-from backend.app.utils.library_paths import resolve_media_path
+from backend.app.utils.library_paths import resolve_media_path, root_path
 
 ASSET_CACHE_CONTROL = "private, max-age=86400, stale-while-revalidate=604800"
+IMMUTABLE_ASSET_CACHE_CONTROL = "private, max-age=31536000, immutable"
+FALLBACK_ASSET_CACHE_CONTROL = "private, max-age=300"
 
 router = APIRouter()
 
@@ -97,6 +106,18 @@ def _etag_matches(if_none_match: str | None, etag: str) -> bool:
     return False
 
 
+def _cache_control_header(request: Request, *, is_fallback: bool = False) -> str:
+    if is_fallback:
+        return FALLBACK_ASSET_CACHE_CONTROL
+    if request.query_params.get("v"):
+        return IMMUTABLE_ASSET_CACHE_CONTROL
+    return ASSET_CACHE_CONTROL
+
+
+def _poster_media_type(rel_path: str) -> str:
+    return "image/webp" if rel_path.lower().endswith(".webp") else "image/png"
+
+
 async def _serve_media_asset(
     request: Request,
     media: Any,
@@ -104,8 +125,11 @@ async def _serve_media_asset(
     *,
     media_type: str,
     variant: str,
+    is_fallback: bool = False,
 ) -> Response:
-    headers: dict[str, str] = {"Cache-Control": ASSET_CACHE_CONTROL}
+    headers: dict[str, str] = {
+        "Cache-Control": _cache_control_header(request, is_fallback=is_fallback)
+    }
     etag = build_asset_etag(media, variant)
     if etag is not None:
         headers["ETag"] = etag
@@ -115,6 +139,20 @@ async def _serve_media_asset(
     path = await run_storage_read_io(
         _media_asset_path, rel_path, check_storage=check_storage
     )
+    if settings.x_accel_redirect_enabled and settings.library_paths_relative:
+        rel_key = str(path.relative_to(root_path())).replace("\\", "/")
+        prefix = settings.x_accel_redirect_prefix.rstrip("/")
+        filename = (
+            getattr(media, "original_filename", None)
+            or getattr(media, "filename", None)
+            or Path(rel_key).name
+        )
+        quoted_name = urllib.parse.quote(str(filename), safe="")
+        headers["X-Accel-Redirect"] = (
+            f"{prefix}/{urllib.parse.quote(rel_key, safe='/')}"
+        )
+        headers["Content-Disposition"] = f"inline; filename*=UTF-8''{quoted_name}"
+        return Response(status_code=200, media_type=media_type, headers=headers)
     return FileResponse(path, media_type=media_type, headers=headers)
 
 
@@ -139,7 +177,7 @@ async def _serve_media_asset(
 async def get_media_file(
     media_id: uuid.UUID,
     request: Request,
-    user: User = Depends(current_user),
+    user: User = Depends(get_current_user_for_media_asset),
     db: AsyncSession = Depends(get_db),
 ):
     media = await MediaQueryService(db).get_visible_media(media_id, user)
@@ -149,6 +187,92 @@ async def get_media_file(
         media.filepath,
         media_type=media.mime_type,
         variant="file",
+    )
+
+
+@router.get(
+    "/{media_id:uuid}/preview",
+    summary="Download Media Preview",
+    description="Download a generated display preview image, falling back cleanly if not yet generated.",
+    response_class=FileResponse,
+    responses={
+        200: {
+            "content": {
+                "image/webp": {
+                    "schema": {"type": "string", "format": "binary"}
+                }
+            },
+            "description": "Display preview image.",
+        },
+        304: {"description": "Not Modified."},
+        **error_responses(403, 404),
+    },
+)
+async def get_media_preview(
+    media_id: uuid.UUID,
+    request: Request,
+    user: User = Depends(get_current_user_for_media_asset),
+    db: AsyncSession = Depends(get_db),
+):
+    media = await MediaQueryService(db).get_visible_media(media_id, user)
+    preview_rel = getattr(media, "preview_path", None)
+    if preview_rel:
+        return await _serve_media_asset(
+            request,
+            media,
+            preview_rel,
+            media_type="image/webp",
+            variant="preview",
+            is_fallback=False,
+        )
+
+    media_type_val = getattr(media.media_type, "value", media.media_type)
+    if media_type_val == MediaType.IMAGE.value:
+        return await _serve_media_asset(
+            request,
+            media,
+            media.filepath,
+            media_type=media.mime_type or "application/octet-stream",
+            variant="preview-fallback",
+            is_fallback=True,
+        )
+
+    poster_rel = getattr(media, "poster_path", None)
+    if poster_rel:
+        return await _serve_media_asset(
+            request,
+            media,
+            poster_rel,
+            media_type=_poster_media_type(poster_rel),
+            variant="preview-fallback",
+            is_fallback=True,
+        )
+
+    thumb_rel = getattr(media, "thumbnail_path", None)
+    if thumb_rel:
+        return await _serve_media_asset(
+            request,
+            media,
+            thumb_rel,
+            media_type="image/webp",
+            variant="preview-fallback",
+            is_fallback=True,
+        )
+
+    if media_type_val == MediaType.GIF.value:
+        return await _serve_media_asset(
+            request,
+            media,
+            media.filepath,
+            media_type=media.mime_type or "image/gif",
+            variant="preview-fallback",
+            is_fallback=True,
+        )
+
+    raise AppError(
+        status_code=404,
+        code=preview_not_available,
+        detail="Preview not available",
     )
 
 
@@ -173,7 +297,7 @@ async def get_media_file(
 async def get_media_thumbnail(
     media_id: uuid.UUID,
     request: Request,
-    user: User = Depends(current_user),
+    user: User = Depends(get_current_user_for_media_asset),
     db: AsyncSession = Depends(get_db),
 ):
     media = await MediaQueryService(db).get_visible_media(media_id, user)
@@ -200,9 +324,12 @@ async def get_media_thumbnail(
     responses={
         200: {
             "content": {
+                "image/webp": {
+                    "schema": {"type": "string", "format": "binary"}
+                },
                 "image/png": {
                     "schema": {"type": "string", "format": "binary"}
-                }
+                },
             },
             "description": "Poster image.",
         },
@@ -213,7 +340,7 @@ async def get_media_thumbnail(
 async def get_media_poster(
     media_id: uuid.UUID,
     request: Request,
-    user: User = Depends(current_user),
+    user: User = Depends(get_current_user_for_media_asset),
     db: AsyncSession = Depends(get_db),
 ):
     media = await MediaQueryService(db).get_visible_media(media_id, user)
@@ -227,6 +354,6 @@ async def get_media_poster(
         request,
         media,
         media.poster_path,
-        media_type="image/png",
+        media_type=_poster_media_type(media.poster_path),
         variant="poster",
     )

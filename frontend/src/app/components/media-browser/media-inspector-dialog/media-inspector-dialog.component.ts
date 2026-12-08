@@ -168,6 +168,7 @@ export class MediaInspectorDialogComponent {
   readonly activeIndex = signal(0);
   readonly detail = signal<MediaDetail | null>(null);
   readonly mediaUrl = signal<string | null>(null);
+  readonly posterUrl = signal<string | null>(null);
   readonly detailError = signal('');
   readonly fileError = signal('');
   readonly loadingDetail = signal(true);
@@ -223,7 +224,6 @@ export class MediaInspectorDialogComponent {
   );
   readonly isFavorited = computed(() => this.media().is_favorited);
   readonly isAvatar = computed(() => this.userStore.avatarMediaId() === this.media().id);
-  readonly favoriteCount = computed(() => this.media().favorite_count ?? 0);
   readonly imageTransform = computed(
     () => `translate(${this.panX()}px, ${this.panY()}px) scale(${this.zoom()})`,
   );
@@ -277,7 +277,6 @@ export class MediaInspectorDialogComponent {
   readonly editableSeries = computed(() => this.draft().seriesNames);
   readonly relatedPosts = computed(() => this.detail()?.related_posts ?? []);
 
-  private objectUrl: string | null = null;
   private loadRequestId = 0;
   private relatedPreviewRequestId = 0;
   private classificationSuggestionsRequestId = 0;
@@ -332,7 +331,7 @@ export class MediaInspectorDialogComponent {
           if (!query) {
             return of({ items: [] as TagRead[] });
           }
-          return this.tagsClient.list({ q: query, page_size: 8, scope: 'owner' });
+          return this.tagsClient.list({ q: query, page_size: 8 });
         }),
         takeUntilDestroyed(this.destroyRef),
       )
@@ -350,7 +349,7 @@ export class MediaInspectorDialogComponent {
           if (!query) {
             return of([]);
           }
-          return this.mediaService.getCharacterSuggestions(query, 8, 'owner');
+          return this.mediaService.getCharacterSuggestions(query, 8);
         }),
         takeUntilDestroyed(this.destroyRef),
       )
@@ -368,7 +367,7 @@ export class MediaInspectorDialogComponent {
           if (!query) {
             return of([]);
           }
-          return this.mediaService.getSeriesSuggestions(query, 8, 'owner');
+          return this.mediaService.getSeriesSuggestions(query, 8);
         }),
         takeUntilDestroyed(this.destroyRef),
       )
@@ -379,7 +378,6 @@ export class MediaInspectorDialogComponent {
   }
 
   ngOnDestroy(): void {
-    this.revokeObjectUrl();
     this.clearChromeHideTimer();
     this.clearPendingMediaTap();
     this.clearFavoriteFeedback();
@@ -1024,13 +1022,21 @@ export class MediaInspectorDialogComponent {
     this.revealChrome();
   }
 
-  private revokeObjectUrl(): void {
-    if (!this.objectUrl) {
-      return;
-    }
+  onMediaFileError(): void {
+    this.fileError.set('Unable to load the media file.');
+    this.loadingFile.set(false);
+  }
 
-    URL.revokeObjectURL(this.objectUrl);
-    this.objectUrl = null;
+  onRelatedPreviewError(mediaId: string): void {
+    this.relatedPreviewUrls.update((urls) => {
+      if (!(mediaId in urls)) {
+        return urls;
+      }
+      const next = { ...urls };
+      delete next[mediaId];
+      return next;
+    });
+    this.relatedPreviewFailed.update((failed) => ({ ...failed, [mediaId]: true }));
   }
 
   resetZoom(): void {
@@ -1079,13 +1085,21 @@ export class MediaInspectorDialogComponent {
     const requestId = ++this.loadRequestId;
     this.detail.set(null);
     this.mediaUrl.set(null);
+    this.posterUrl.set(null);
     this.detailError.set('');
     this.fileError.set('');
     this.loadingDetail.set(true);
-    this.loadingFile.set(true);
+    this.loadingFile.set(false);
     this.clearFallbackClassificationSuggestions();
     this.clearRelatedPreviews();
-    this.revokeObjectUrl();
+
+    const lockedVersion = media.version;
+    this.mediaUrl.set(this.mediaService.buildFileUrl(media.id, lockedVersion));
+    this.posterUrl.set(
+      media.media_type === MediaType.VIDEO
+        ? this.mediaService.buildPosterUrl(media.id, lockedVersion)
+        : null,
+    );
 
     const prefetched = this.prefetchedDetail();
     (prefetched?.id === media.id ? of(prefetched) : this.mediaService.get(media.id))
@@ -1107,29 +1121,6 @@ export class MediaInspectorDialogComponent {
           }
           this.detailError.set('Unable to load media details.');
           this.loadingDetail.set(false);
-        },
-      });
-
-    this.mediaService
-      .getFileUrl(media.id)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (url) => {
-          if (requestId !== this.loadRequestId) {
-            URL.revokeObjectURL(url);
-            return;
-          }
-          this.revokeObjectUrl();
-          this.objectUrl = url;
-          this.mediaUrl.set(url);
-          this.loadingFile.set(false);
-        },
-        error: () => {
-          if (requestId !== this.loadRequestId) {
-            return;
-          }
-          this.fileError.set('Unable to load the media file.');
-          this.loadingFile.set(false);
         },
       });
   }
@@ -1199,48 +1190,37 @@ export class MediaInspectorDialogComponent {
 
   private loadRelatedPreviews(posts: RelatedMediaRead[]): void {
     const requestId = ++this.relatedPreviewRequestId;
-    this.relatedPreviewUrls.set({});
-    this.relatedPreviewFailed.set({});
+    const urls: Record<string, string> = {};
+    const failed: Record<string, boolean> = {};
 
     for (const post of posts) {
-      const preview$ = this.relatedPreviewSource(post);
-      if (!preview$) {
-        this.markRelatedPreviewFailed(post.id, requestId);
-        continue;
+      const url = this.relatedPreviewSource(post);
+      if (url) {
+        urls[post.id] = url;
+      } else {
+        failed[post.id] = true;
       }
-
-      preview$
-        .pipe(takeUntilDestroyed(this.destroyRef))
-        .subscribe({
-          next: (url) => {
-            if (requestId !== this.relatedPreviewRequestId) {
-              return;
-            }
-            this.relatedPreviewUrls.update((urls) => ({ ...urls, [post.id]: url }));
-          },
-          error: () => this.markRelatedPreviewFailed(post.id, requestId),
-        });
     }
+
+    if (requestId !== this.relatedPreviewRequestId) {
+      return;
+    }
+
+    this.relatedPreviewUrls.set(urls);
+    this.relatedPreviewFailed.set(failed);
   }
 
-  private relatedPreviewSource(post: RelatedMediaRead) {
+  private relatedPreviewSource(post: RelatedMediaRead): string | null {
     if (
       post.media_type !== MediaType.IMAGE &&
       post.poster_status === ProcessingStatus.DONE
     ) {
-      return this.mediaService.getPosterUrl(post.id);
+      return this.mediaService.buildPosterUrl(post.id, post.version);
     }
     if (post.thumbnail_status === ProcessingStatus.DONE) {
-      return this.mediaService.getThumbnailUrl(post.id);
+      return this.mediaService.buildThumbnailUrl(post.id, post.version);
     }
     return null;
-  }
-
-  private markRelatedPreviewFailed(mediaId: string, requestId: number): void {
-    if (requestId !== this.relatedPreviewRequestId) {
-      return;
-    }
-    this.relatedPreviewFailed.update((failed) => ({ ...failed, [mediaId]: true }));
   }
 
   private clearRelatedPreviews(): void {
@@ -1527,11 +1507,9 @@ export class MediaInspectorDialogComponent {
     }
 
     const nextFavorited = forceAdd ? true : !media.is_favorited;
-    const countDelta = nextFavorited === media.is_favorited ? 0 : nextFavorited ? 1 : -1;
     const optimistic = {
       ...media,
       is_favorited: nextFavorited,
-      favorite_count: Math.max(0, (media.favorite_count ?? 0) + countDelta),
     };
 
     this.revealChrome();

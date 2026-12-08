@@ -193,6 +193,7 @@ export class MediaBrowserComponent {
   private frameId: number | null = null;
   private pendingJumpRetryTimer?: ReturnType<typeof setTimeout>;
   private pendingJumpFinalizeTimer?: ReturnType<typeof setTimeout>;
+  private scrollAnchorTimer?: ReturnType<typeof setTimeout>;
   private openPoint: LayerOpenPoint | null = null;
   private pendingJumpTargetKey: string | null = null;
   private readonly scrollTop = signal(0);
@@ -246,11 +247,14 @@ export class MediaBrowserComponent {
 
     afterEveryRender({
       write: () => {
-        if (!this.anchorRestorePending) {
+        if (this.anchorRestorePending) {
+          this.anchorRestorePending = false;
+          this.restoreScrollAnchor();
           return;
         }
-        this.anchorRestorePending = false;
-        this.restoreScrollAnchor();
+        if (this.hasScrollAnchorShifted()) {
+          this.restoreScrollAnchor();
+        }
       },
     });
 
@@ -284,6 +288,7 @@ export class MediaBrowserComponent {
     }
     clearTimeout(this.pendingJumpRetryTimer);
     clearTimeout(this.pendingJumpFinalizeTimer);
+    clearTimeout(this.scrollAnchorTimer);
     clearTimeout(this.highlightTimer);
   }
 
@@ -707,14 +712,15 @@ export class MediaBrowserComponent {
       const delta = card.getBoundingClientRect().top - openPoint.viewportTop;
       if (Math.abs(delta) > 0.5) {
         window.scrollBy({ top: delta, behavior: 'instant' });
-        this.recordScrollAnchor();
       }
       this.focusCard(card);
+      this.recordScrollAnchor();
       return;
     }
 
     if (card && this.isInViewport(card)) {
       this.focusCard(card);
+      this.recordScrollAnchor();
       return;
     }
 
@@ -797,6 +803,23 @@ export class MediaBrowserComponent {
     return !!hit && list.contains(hit);
   }
 
+  private hasScrollAnchorShifted(): boolean {
+    const anchor = this.scrollAnchor;
+    if (!anchor) {
+      return false;
+    }
+    const scrolledSince = this.readDocumentScrollTop() - anchor.scrollY;
+    if (anchor.element.isConnected) {
+      const delta = anchor.element.getBoundingClientRect().top - (anchor.top - scrolledSince);
+      return Math.abs(delta) > 1;
+    }
+    if (anchor.month?.isConnected) {
+      const delta = anchor.month.getBoundingClientRect().top - (anchor.monthTop - scrolledSince);
+      return Math.abs(delta) > 1;
+    }
+    return false;
+  }
+
   private restoreScrollAnchor(): void {
     const anchor = this.scrollAnchor;
     const pendingShift = this.pendingScrollShift;
@@ -861,6 +884,11 @@ export class MediaBrowserComponent {
         this.viewportHeight.set(this.readViewportHeight());
         this.syncActiveSection();
         this.ensureRenderedMonthsLoaded();
+        clearTimeout(this.scrollAnchorTimer);
+        this.scrollAnchorTimer = setTimeout(() => {
+          this.scrollAnchorTimer = undefined;
+          this.recordScrollAnchor();
+        }, 120);
       };
       const onScroll = () => {
         if (frameScheduled) {
@@ -879,6 +907,8 @@ export class MediaBrowserComponent {
         window.removeEventListener('scroll', onScroll);
         window.removeEventListener('resize', onScroll);
         frameScheduled = false;
+        clearTimeout(this.scrollAnchorTimer);
+        this.scrollAnchorTimer = undefined;
         if (this.scrollFrameId != null) {
           cancelAnimationFrame(this.scrollFrameId);
           this.scrollFrameId = null;

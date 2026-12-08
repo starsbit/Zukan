@@ -16,7 +16,6 @@ import { MediaClientService } from '../../../../services/web/media-client.servic
 import { NavbarSearchService, SearchChip } from '../../../../services/navbar-search.service';
 import { parseMediaUrl } from '../../../../services/media-navigator.service';
 import { debounceTime, distinctUntilChanged, forkJoin, of, switchMap } from 'rxjs';
-import { MetadataListScope } from '../../../../models/tags';
 import { formatMetadataName } from '../../../../utils/media-display.utils';
 
 type SuggestionType = 'tag' | 'character' | 'series';
@@ -56,11 +55,6 @@ export class NavbarSearchComponent {
   private readonly router = inject(Router);
   private readonly searchService = inject(NavbarSearchService);
   private readonly tagsClient = inject(TagsClientService);
-
-  private readonly suggestionScope = computed<MetadataListScope>(() => {
-    const url = this.router.url ?? '';
-    return url.startsWith('/favorites') ? 'accessible' : 'owner';
-  });
 
   readonly autocompleteTrigger = viewChild(MatAutocompleteTrigger);
   readonly searchInput = viewChild<ElementRef<HTMLInputElement>>('searchInput');
@@ -155,11 +149,10 @@ export class NavbarSearchComponent {
           return of({ tags: [], characters: [], series: [] });
         }
 
-        const scope = this.suggestionScope();
         return forkJoin({
-          tags: this.tagsClient.list({ q: query, page_size: 6, scope }),
-          characters: this.mediaClient.getCharacterSuggestions(query, 6, scope),
-          series: this.mediaClient.getSeriesSuggestions(query, 6, scope),
+          tags: this.tagsClient.list({ q: query, page_size: 6 }),
+          characters: this.mediaClient.getCharacterSuggestions(query, 6),
+          series: this.mediaClient.getSeriesSuggestions(query, 6),
         });
       }),
     ).subscribe(({ tags, characters, series }) => {

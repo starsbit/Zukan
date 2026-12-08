@@ -7,8 +7,6 @@ from backend.app.errors.error import AppError
 from backend.app.errors.tagger import tagger_switch_unavailable
 from backend.app.ml.tagger import tagger
 from backend.app.routers.deps import admin_user
-from backend.app.models.notifications import AppAnnouncement
-from backend.app.repositories.notifications import AppAnnouncementRepository
 from backend.app.schemas import (
     ADMIN_ERROR_RESPONSES,
     AdminAppConfigRead,
@@ -19,13 +17,10 @@ from backend.app.schemas import (
     AdminStatsResponse,
     AdminTaggerStatus,
     AdminTaggerUpdate,
-    AppAnnouncementCreate,
-    AppAnnouncementRead,
     TaggingJobQueuedResponse,
     error_responses,
 )
 from backend.app.services.admin import AdminService
-from backend.app.services.notifications import NotificationService
 from backend.app.services.tagger_settings import save_tagger_backend
 from backend.app.utils.rate_limit import rate_limit_store
 
@@ -126,32 +121,4 @@ async def get_library_classification_metrics(
     return await AdminService(db).get_library_classification_metrics(
         model_version=model_version
     )
-
-
-@router.get("/announcements", response_model=list[AppAnnouncementRead])
-async def list_announcements(
-    db: AsyncSession = Depends(get_db),
-):
-    repo = AppAnnouncementRepository(db)
-    return await repo.list_all(offset=0, limit=200)
-
-
-@router.post("/announcements", response_model=AppAnnouncementRead, status_code=status.HTTP_201_CREATED)
-async def create_announcement(
-    body: AppAnnouncementCreate,
-    db: AsyncSession = Depends(get_db),
-):
-    announcement = AppAnnouncement(
-        version=body.version,
-        title=body.title,
-        message=body.message,
-        severity=body.severity,
-        starts_at=body.starts_at,
-        ends_at=body.ends_at,
-    )
-    db.add(announcement)
-    await db.commit()
-    await db.refresh(announcement)
-    await NotificationService(db).publish_announcement(announcement)
-    return announcement
 

@@ -34,7 +34,6 @@ function makeMedia(id: string, mediaType: MediaType = MediaType.IMAGE) {
     poster_status: ProcessingStatus.NOT_APPLICABLE,
     ocr_text: null,
     is_favorited: false,
-    favorite_count: 0,
   };
 }
 
@@ -64,7 +63,15 @@ describe('AlbumThumbnailDialogComponent', () => {
           },
         },
         { provide: MatDialogRef, useValue: dialogRef },
-        { provide: MediaService, useValue: { getThumbnailUrl: vi.fn(() => of('blob:thumb')), getPosterUrl: vi.fn(() => of('blob:poster')), getFileUrl: vi.fn(() => of('blob:file')) } },
+        {
+          provide: MediaService,
+          useValue: {
+            buildPreviewUrl: vi.fn((id: string) => `/api/v1/media/${id}/preview`),
+            buildThumbnailUrl: vi.fn((id: string) => `/api/v1/media/${id}/thumbnail`),
+            buildPosterUrl: vi.fn((id: string) => `/api/v1/media/${id}/poster`),
+            buildFileUrl: vi.fn((id: string) => `/api/v1/media/${id}/file`),
+          },
+        },
         {
           provide: MAT_DIALOG_DATA,
           useValue: {
@@ -107,7 +114,15 @@ describe('AlbumThumbnailDialogComponent', () => {
           },
         },
         { provide: MatDialogRef, useValue: dialogRef },
-        { provide: MediaService, useValue: { getThumbnailUrl: vi.fn(() => of('blob:thumb')), getPosterUrl: vi.fn(() => of('blob:poster')), getFileUrl: vi.fn(() => of('blob:file')) } },
+        {
+          provide: MediaService,
+          useValue: {
+            buildPreviewUrl: vi.fn((id: string) => `/api/v1/media/${id}/preview`),
+            buildThumbnailUrl: vi.fn((id: string) => `/api/v1/media/${id}/thumbnail`),
+            buildPosterUrl: vi.fn((id: string) => `/api/v1/media/${id}/poster`),
+            buildFileUrl: vi.fn((id: string) => `/api/v1/media/${id}/file`),
+          },
+        },
         {
           provide: MAT_DIALOG_DATA,
           useValue: {

@@ -55,6 +55,7 @@ export class TodayStoriesViewerComponent {
   );
   readonly activeIndex = signal(this.data.initialIndex);
   readonly mediaUrl = signal<string | null>(null);
+  readonly posterUrl = signal<string | null>(null);
   readonly loading = signal(true);
   readonly pausedByHold = signal(false);
   readonly pausedByVisibility = signal(document.visibilityState !== 'visible');
@@ -85,7 +86,6 @@ export class TodayStoriesViewerComponent {
     })),
   );
 
-  private activeUrl: string | null = null;
   private activeMediaId: string | null = null;
   private suppressNextVideoPauseEvent = false;
   private animationFrameId: number | null = null;
@@ -106,7 +106,7 @@ export class TodayStoriesViewerComponent {
       }
 
       this.activeMediaId = item.id;
-      this.loadActiveMedia(item.id);
+      this.loadActiveMedia(item.id, item.version, item.media_type === MediaType.VIDEO);
     });
 
     effect(() => {
@@ -145,7 +145,6 @@ export class TodayStoriesViewerComponent {
 
   ngOnDestroy(): void {
     this.stopProgressLoop();
-    this.revokeActiveUrl();
   }
 
   close(): void {
@@ -295,37 +294,30 @@ export class TodayStoriesViewerComponent {
     this.dialogRef.close({ action, item } satisfies TodayStoriesViewerResult);
   }
 
-  private loadActiveMedia(id: string): void {
-    this.loading.set(true);
+  onMediaError(): void {
+    this.stopProgressLoop();
+    this.mediaBlocked.set(true);
+    this.activeMediaId = null;
+    this.snackBar.open('Could not load this story.', 'Close', { duration: 3500 });
+  }
+
+  private loadActiveMedia(id: string, version: number, isVideo: boolean): void {
     this.pausedByPlayback.set(false);
     this.mediaBlocked.set(false);
     this.activeDurationMs.set(IMAGE_STORY_DURATION_MS);
     this.stopProgressLoop();
     this.lastProgressFrameAt = null;
     this.elapsedMs.set(0);
-    this.revokeActiveUrl();
 
-    this.mediaService.getFileUrl(id)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (url) => {
-          this.activeUrl = url;
-          this.mediaUrl.set(url);
-          this.loading.set(false);
+    this.mediaUrl.set(this.mediaService.buildFileUrl(id, version));
+    this.posterUrl.set(isVideo ? this.mediaService.buildPosterUrl(id, version) : null);
+    this.loading.set(false);
 
-          if (this.isVideo() && this.videoRef()?.nativeElement) {
-            void this.videoRef()!.nativeElement.play().catch(() => {
-              this.mediaBlocked.set(true);
-            });
-          }
-        },
-        error: () => {
-          this.loading.set(false);
-          this.mediaBlocked.set(true);
-          this.activeMediaId = null;
-          this.snackBar.open('Could not load this story.', 'Close', { duration: 3500 });
-        },
+    if (isVideo && this.videoRef()?.nativeElement) {
+      void this.videoRef()!.nativeElement.play().catch(() => {
+        this.mediaBlocked.set(true);
       });
+    }
   }
 
   private startProgressLoop(): void {
@@ -369,15 +361,6 @@ export class TodayStoriesViewerComponent {
     }
 
     this.lastProgressFrameAt = null;
-  }
-
-  private revokeActiveUrl(): void {
-    if (this.activeUrl) {
-      URL.revokeObjectURL(this.activeUrl);
-      this.activeUrl = null;
-    }
-
-    this.mediaUrl.set(null);
   }
 
   private shouldIgnoreStoryInteractionTarget(target: EventTarget | null): boolean {

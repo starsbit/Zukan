@@ -245,7 +245,6 @@ describe('MetadataManagerPageComponent', () => {
       q: 'art',
       sort_by: 'name',
       sort_order: 'asc',
-      scope: 'owner',
     });
   });
 
@@ -276,7 +275,6 @@ describe('MetadataManagerPageComponent', () => {
       q: undefined,
       sort_by: 'media_count',
       sort_order: 'desc',
-      scope: 'owner',
     });
     expect(fixture.componentInstance.tags()).toHaveLength(2);
   });

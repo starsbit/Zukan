@@ -1,8 +1,10 @@
 import { TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MediaRead, MediaType, ProcessingStatus, TaggingStatus } from '../../../models/media';
+import { AuthService } from '../../../services/auth.service';
 import { MediaService } from '../../../services/media.service';
+import { AuthStore } from '../../../services/web/auth.store';
 import { MediaCardComponent } from './media-card.component';
 
 class FakeIntersectionObserver {
@@ -48,13 +50,28 @@ function makeMedia(overrides: Partial<MediaRead> = {}): MediaRead {
     poster_status: ProcessingStatus.NOT_APPLICABLE,
     ocr_text: null,
     is_favorited: false,
-    favorite_count: 0,
   };
 
   return {
     ...media,
     ...overrides,
-    favorite_count: overrides.favorite_count ?? media.favorite_count,
+  };
+}
+
+function createMediaServiceMock() {
+  return {
+    buildPreviewUrl: vi.fn((id: string, version?: number | null) =>
+      `/api/v1/media/${id}/preview${version != null ? `?v=${version}` : ''}`,
+    ),
+    buildFileUrl: vi.fn((id: string, version?: number | null) =>
+      `/api/v1/media/${id}/file${version != null ? `?v=${version}` : ''}`,
+    ),
+    buildThumbnailUrl: vi.fn((id: string, version?: number | null) =>
+      `/api/v1/media/${id}/thumbnail${version != null ? `?v=${version}` : ''}`,
+    ),
+    buildPosterUrl: vi.fn((id: string, version?: number | null) =>
+      `/api/v1/media/${id}/poster${version != null ? `?v=${version}` : ''}`,
+    ),
   };
 }
 
@@ -70,12 +87,8 @@ describe('MediaCardComponent', () => {
     vi.unstubAllGlobals();
   });
 
-  it('waits for viewport entry before fetching the preview', async () => {
-    const mediaService = {
-      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
-      getPosterUrl: vi.fn(() => of('blob:poster')),
-      getFileUrl: vi.fn(() => of('blob:file')),
-    };
+  it('waits for viewport entry before setting native preview src', async () => {
+    const mediaService = createMediaServiceMock();
 
     await TestBed.configureTestingModule({
       imports: [MediaCardComponent],
@@ -83,34 +96,28 @@ describe('MediaCardComponent', () => {
     }).compileComponents();
 
     const fixture = TestBed.createComponent(MediaCardComponent);
-    fixture.componentRef.setInput('media', makeMedia());
+    fixture.componentRef.setInput('media', makeMedia({ version: 2 }));
     fixture.detectChanges();
 
-    expect(mediaService.getThumbnailUrl).not.toHaveBeenCalled();
-    expect(mediaService.getFileUrl).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.querySelector('img')).toBeNull();
+    expect(mediaService.buildPreviewUrl).not.toHaveBeenCalled();
 
     FakeIntersectionObserver.instances[0].trigger();
     fixture.detectChanges();
 
-    expect(mediaService.getFileUrl).toHaveBeenCalledWith('m1');
-    expect(mediaService.getThumbnailUrl).not.toHaveBeenCalled();
-    expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('blob:file');
+    expect(mediaService.buildPreviewUrl).toHaveBeenCalledWith('m1', 2);
+    expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('/api/v1/media/m1/preview?v=2');
 
     const card = fixture.nativeElement.querySelector('.media-card') as HTMLElement;
     for (const event of ['mouseenter', 'mouseleave']) {
       card.dispatchEvent(new Event(event));
       fixture.detectChanges();
-      expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('blob:file');
+      expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('/api/v1/media/m1/preview?v=2');
     }
-    expect(mediaService.getFileUrl).toHaveBeenCalledTimes(1);
   });
 
-  it('uses poster previews for videos', async () => {
-    const mediaService = {
-      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
-      getPosterUrl: vi.fn(() => of('blob:poster')),
-      getFileUrl: vi.fn(() => of('blob:file')),
-    };
+  it('never requests asset URLs for optimistic: media ids', async () => {
+    const mediaService = createMediaServiceMock();
 
     await TestBed.configureTestingModule({
       imports: [MediaCardComponent],
@@ -119,26 +126,22 @@ describe('MediaCardComponent', () => {
 
     const fixture = TestBed.createComponent(MediaCardComponent);
     fixture.componentRef.setInput('media', makeMedia({
-      id: 'video-1',
-      media_type: MediaType.VIDEO,
-      poster_status: ProcessingStatus.DONE,
-      thumbnail_status: ProcessingStatus.DONE,
+      id: 'optimistic:temp-1',
+      client_is_optimistic: true,
     }));
     fixture.detectChanges();
 
     FakeIntersectionObserver.instances[0].trigger();
     fixture.detectChanges();
 
-    expect(mediaService.getPosterUrl).toHaveBeenCalledWith('video-1');
-    expect(mediaService.getThumbnailUrl).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.querySelector('img')).toBeNull();
+    expect(fixture.nativeElement.querySelector('.media-card__placeholder')).not.toBeNull();
+    expect(mediaService.buildPreviewUrl).not.toHaveBeenCalled();
+    expect(mediaService.buildFileUrl).not.toHaveBeenCalled();
   });
 
-  it('loads GIF animation only when hovered after it becomes visible', async () => {
-    const mediaService = {
-      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
-      getPosterUrl: vi.fn(() => of('blob:poster')),
-      getFileUrl: vi.fn(() => of('blob:animated')),
-    };
+  it('swaps GIF src to buildFileUrl only while hovered', async () => {
+    const mediaService = createMediaServiceMock();
 
     await TestBed.configureTestingModule({
       imports: [MediaCardComponent],
@@ -148,32 +151,30 @@ describe('MediaCardComponent', () => {
     const fixture = TestBed.createComponent(MediaCardComponent);
     fixture.componentRef.setInput('media', makeMedia({
       media_type: MediaType.GIF,
+      version: 3,
     }));
     fixture.detectChanges();
 
     FakeIntersectionObserver.instances[0].trigger();
     fixture.detectChanges();
 
-    expect(mediaService.getFileUrl).not.toHaveBeenCalled();
-    expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('blob:thumb');
+    expect(mediaService.buildFileUrl).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('/api/v1/media/m1/preview?v=3');
 
     const card = fixture.nativeElement.querySelector('.media-card') as HTMLElement;
     card.dispatchEvent(new Event('mouseenter'));
     fixture.detectChanges();
 
-    expect(mediaService.getFileUrl).toHaveBeenCalledWith('m1');
-    expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('blob:animated');
+    expect(mediaService.buildFileUrl).toHaveBeenCalledWith('m1', 3);
+    expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('/api/v1/media/m1/file?v=3');
+
     card.dispatchEvent(new Event('mouseleave'));
     fixture.detectChanges();
-    expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('blob:thumb');
+    expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('/api/v1/media/m1/preview?v=3');
   });
 
-  it('loads the original video and renders a muted looping preview on hover', async () => {
-    const mediaService = {
-      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
-      getPosterUrl: vi.fn(() => of('blob:poster')),
-      getFileUrl: vi.fn(() => of('blob:video')),
-    };
+  it('renders a muted looping video with poster preview on hover', async () => {
+    const mediaService = createMediaServiceMock();
 
     await TestBed.configureTestingModule({
       imports: [MediaCardComponent],
@@ -185,33 +186,35 @@ describe('MediaCardComponent', () => {
       id: 'video-1',
       media_type: MediaType.VIDEO,
       poster_status: ProcessingStatus.DONE,
+      version: 2,
     }));
     fixture.detectChanges();
 
     FakeIntersectionObserver.instances[0].trigger();
     fixture.detectChanges();
 
+    expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('/api/v1/media/video-1/preview?v=2');
+
     const card = fixture.nativeElement.querySelector('.media-card') as HTMLElement;
     card.dispatchEvent(new Event('mouseenter'));
     fixture.detectChanges();
 
-    expect(mediaService.getFileUrl).toHaveBeenCalledWith('video-1');
+    expect(mediaService.buildFileUrl).toHaveBeenCalledWith('video-1', 2);
     const video = fixture.nativeElement.querySelector('video') as HTMLVideoElement | null;
     expect(video).not.toBeNull();
+    expect(video?.getAttribute('src')).toBe('/api/v1/media/video-1/file?v=2');
+    expect(video?.getAttribute('poster')).toBe('/api/v1/media/video-1/preview?v=2');
     expect(video?.muted).toBe(true);
     expect(video?.loop).toBe(true);
+
     card.dispatchEvent(new Event('mouseleave'));
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('video')).toBeNull();
-    expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('blob:poster');
+    expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('/api/v1/media/video-1/preview?v=2');
   });
 
-  it('does not refetch after the card has already loaded once', async () => {
-    const mediaService = {
-      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
-      getPosterUrl: vi.fn(() => of('blob:poster')),
-      getFileUrl: vi.fn(() => of('blob:file')),
-    };
+  it('renders dominant_color before image load and clears it once loaded', async () => {
+    const mediaService = createMediaServiceMock();
 
     await TestBed.configureTestingModule({
       imports: [MediaCardComponent],
@@ -219,22 +222,30 @@ describe('MediaCardComponent', () => {
     }).compileComponents();
 
     const fixture = TestBed.createComponent(MediaCardComponent);
-    fixture.componentRef.setInput('media', makeMedia());
+    fixture.componentRef.setInput('media', makeMedia({
+      dominant_color: '#123456',
+      preview_width: 300,
+      preview_height: 400,
+    }));
     fixture.detectChanges();
 
-    FakeIntersectionObserver.instances[0].trigger();
+    expect(fixture.componentInstance.aspectRatio()).toBe(0.75);
+
+    const surface = fixture.nativeElement.querySelector('.media-card__surface') as HTMLElement;
+    expect(surface.style.backgroundColor).toBe('rgb(18, 52, 86)');
+
     FakeIntersectionObserver.instances[0].trigger();
     fixture.detectChanges();
 
-    expect(mediaService.getFileUrl).toHaveBeenCalledTimes(1);
+    const img = fixture.nativeElement.querySelector('img') as HTMLImageElement;
+    img.dispatchEvent(new Event('load'));
+    fixture.detectChanges();
+
+    expect(surface.style.backgroundColor).toBe('');
   });
 
   it('renders a client preview immediately for optimistic media', async () => {
-    const mediaService = {
-      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
-      getPosterUrl: vi.fn(() => of('blob:poster')),
-      getFileUrl: vi.fn(() => of('blob:file')),
-    };
+    const mediaService = createMediaServiceMock();
 
     await TestBed.configureTestingModule({
       imports: [MediaCardComponent],
@@ -250,15 +261,11 @@ describe('MediaCardComponent', () => {
     fixture.detectChanges();
 
     expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('blob:local-preview');
-    expect(mediaService.getThumbnailUrl).not.toHaveBeenCalled();
+    expect(mediaService.buildPreviewUrl).not.toHaveBeenCalled();
   });
 
   it('shows the processing spinner while tagging is pending', async () => {
-    const mediaService = {
-      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
-      getPosterUrl: vi.fn(() => of('blob:poster')),
-      getFileUrl: vi.fn(() => of('blob:file')),
-    };
+    const mediaService = createMediaServiceMock();
 
     await TestBed.configureTestingModule({
       imports: [MediaCardComponent],
@@ -277,11 +284,7 @@ describe('MediaCardComponent', () => {
   });
 
   it('shows a centered placeholder spinner while media is still processing without a preview', async () => {
-    const mediaService = {
-      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
-      getPosterUrl: vi.fn(() => of('blob:poster')),
-      getFileUrl: vi.fn(() => of('blob:file')),
-    };
+    const mediaService = createMediaServiceMock();
 
     await TestBed.configureTestingModule({
       imports: [MediaCardComponent],
@@ -301,11 +304,7 @@ describe('MediaCardComponent', () => {
   });
 
   it('shows the selection control on hover when selectable', async () => {
-    const mediaService = {
-      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
-      getPosterUrl: vi.fn(() => of('blob:poster')),
-      getFileUrl: vi.fn(() => of('blob:file')),
-    };
+    const mediaService = createMediaServiceMock();
 
     await TestBed.configureTestingModule({
       imports: [MediaCardComponent],
@@ -327,11 +326,7 @@ describe('MediaCardComponent', () => {
   });
 
   it('keeps the selection control visible while selection mode is active', async () => {
-    const mediaService = {
-      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
-      getPosterUrl: vi.fn(() => of('blob:poster')),
-      getFileUrl: vi.fn(() => of('blob:file')),
-    };
+    const mediaService = createMediaServiceMock();
 
     await TestBed.configureTestingModule({
       imports: [MediaCardComponent],
@@ -348,11 +343,7 @@ describe('MediaCardComponent', () => {
   });
 
   it('emits selectionToggled from the selection button', async () => {
-    const mediaService = {
-      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
-      getPosterUrl: vi.fn(() => of('blob:poster')),
-      getFileUrl: vi.fn(() => of('blob:file')),
-    };
+    const mediaService = createMediaServiceMock();
 
     await TestBed.configureTestingModule({
       imports: [MediaCardComponent],
@@ -377,11 +368,7 @@ describe('MediaCardComponent', () => {
 
   it('long-presses on touch to enter selection without activating the card', async () => {
     vi.useFakeTimers();
-    const mediaService = {
-      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
-      getPosterUrl: vi.fn(() => of('blob:poster')),
-      getFileUrl: vi.fn(() => of('blob:file')),
-    };
+    const mediaService = createMediaServiceMock();
 
     await TestBed.configureTestingModule({
       imports: [MediaCardComponent],
@@ -433,11 +420,7 @@ describe('MediaCardComponent', () => {
   });
 
   it('emits favoriteToggled when the favorite button is clicked', async () => {
-    const mediaService = {
-      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
-      getPosterUrl: vi.fn(() => of('blob:poster')),
-      getFileUrl: vi.fn(() => of('blob:file')),
-    };
+    const mediaService = createMediaServiceMock();
 
     await TestBed.configureTestingModule({
       imports: [MediaCardComponent],
@@ -463,12 +446,8 @@ describe('MediaCardComponent', () => {
     expect((emitted as MediaRead | null)?.id).toBe('m1');
   });
 
-  it('only renders the favorite button while hovered or focused', async () => {
-    const mediaService = {
-      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
-      getPosterUrl: vi.fn(() => of('blob:poster')),
-      getFileUrl: vi.fn(() => of('blob:file')),
-    };
+  it('only renders the favorite button while hovered or focused and omits favorite count', async () => {
+    const mediaService = createMediaServiceMock();
 
     await TestBed.configureTestingModule({
       imports: [MediaCardComponent],
@@ -476,7 +455,7 @@ describe('MediaCardComponent', () => {
     }).compileComponents();
 
     const fixture = TestBed.createComponent(MediaCardComponent);
-    fixture.componentRef.setInput('media', makeMedia({ favorite_count: 4 }));
+    fixture.componentRef.setInput('media', makeMedia());
     fixture.componentRef.setInput('showFavorite', true);
     fixture.detectChanges();
 
@@ -487,6 +466,7 @@ describe('MediaCardComponent', () => {
     fixture.detectChanges();
 
     expect(fixture.nativeElement.querySelector('.media-card__favorite-button')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('.media-card__favorite-count')).toBeNull();
 
     card.dispatchEvent(new Event('mouseleave'));
     card.dispatchEvent(new FocusEvent('focusin'));
@@ -496,11 +476,7 @@ describe('MediaCardComponent', () => {
   });
 
   it('does not emit activated when the favorite button is clicked', async () => {
-    const mediaService = {
-      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
-      getPosterUrl: vi.fn(() => of('blob:poster')),
-      getFileUrl: vi.fn(() => of('blob:file')),
-    };
+    const mediaService = createMediaServiceMock();
 
     await TestBed.configureTestingModule({
       imports: [MediaCardComponent],
@@ -525,11 +501,7 @@ describe('MediaCardComponent', () => {
   });
 
   it('shows filled heart when media is already favorited', async () => {
-    const mediaService = {
-      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
-      getPosterUrl: vi.fn(() => of('blob:poster')),
-      getFileUrl: vi.fn(() => of('blob:file')),
-    };
+    const mediaService = createMediaServiceMock();
 
     await TestBed.configureTestingModule({
       imports: [MediaCardComponent],
@@ -551,11 +523,7 @@ describe('MediaCardComponent', () => {
   });
 
   it('toggles selection on card click while in selection mode', async () => {
-    const mediaService = {
-      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
-      getPosterUrl: vi.fn(() => of('blob:poster')),
-      getFileUrl: vi.fn(() => of('blob:file')),
-    };
+    const mediaService = createMediaServiceMock();
 
     await TestBed.configureTestingModule({
       imports: [MediaCardComponent],
@@ -583,11 +551,7 @@ describe('MediaCardComponent', () => {
   });
 
   it('does not emit activated for optimistic media that is still processing', async () => {
-    const mediaService = {
-      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
-      getPosterUrl: vi.fn(() => of('blob:poster')),
-      getFileUrl: vi.fn(() => of('blob:file')),
-    };
+    const mediaService = createMediaServiceMock();
 
     await TestBed.configureTestingModule({
       imports: [MediaCardComponent],
@@ -617,11 +581,7 @@ describe('MediaCardComponent', () => {
   });
 
   it('does not emit selection or favorite events for optimistic media that is still processing', async () => {
-    const mediaService = {
-      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
-      getPosterUrl: vi.fn(() => of('blob:poster')),
-      getFileUrl: vi.fn(() => of('blob:file')),
-    };
+    const mediaService = createMediaServiceMock();
 
     await TestBed.configureTestingModule({
       imports: [MediaCardComponent],
@@ -665,14 +625,8 @@ describe('MediaCardComponent', () => {
     expect(favorited).toBeNull();
   });
 
-  it('uses getCachedFileUrl for image previews and does not revoke cache-owned URLs on destroy', async () => {
-    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
-    const mediaService = {
-      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
-      getPosterUrl: vi.fn(() => of('blob:poster')),
-      getCachedFileUrl: vi.fn(() => of('blob:cached-file')),
-      getFileUrl: vi.fn(() => of('blob:uncached-file')),
-    };
+  it('populates synchronous drag data using buildFileUrl for non-video media', async () => {
+    const mediaService = createMediaServiceMock();
 
     await TestBed.configureTestingModule({
       imports: [MediaCardComponent],
@@ -680,102 +634,97 @@ describe('MediaCardComponent', () => {
     }).compileComponents();
 
     const fixture = TestBed.createComponent(MediaCardComponent);
-    fixture.componentRef.setInput('media', makeMedia());
+    fixture.componentRef.setInput('media', makeMedia({ id: 'm1', version: 4 }));
     fixture.detectChanges();
 
-    FakeIntersectionObserver.instances[0].trigger();
-    fixture.detectChanges();
+    const setData = vi.fn();
+    const dataTransfer = {
+      effectAllowed: 'none',
+      setData,
+    } as unknown as DataTransfer;
 
-    expect(mediaService.getCachedFileUrl).toHaveBeenCalledWith('m1');
-    expect(mediaService.getFileUrl).not.toHaveBeenCalled();
-    expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('blob:cached-file');
+    const dragEvent = {
+      dataTransfer,
+      preventDefault: vi.fn(),
+    } as unknown as DragEvent;
 
-    fixture.destroy();
-    expect(revokeSpy).not.toHaveBeenCalledWith('blob:cached-file');
+    fixture.componentInstance.onDragStart(dragEvent);
+
+    expect(dragEvent.preventDefault).not.toHaveBeenCalled();
+    expect(mediaService.buildFileUrl).toHaveBeenCalledWith('m1', 4);
+    expect(setData).toHaveBeenCalledWith('application/x-zukan-media', 'm1');
+    expect(setData).toHaveBeenCalledWith(
+      'DownloadURL',
+      expect.stringContaining('/api/v1/media/m1/file?v=4'),
+    );
   });
 
-  it('pins cached file URL on load and releases it on media change and destroy', async () => {
-    const mediaService = {
-      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
-      getPosterUrl: vi.fn(() => of('blob:poster')),
-      getCachedFileUrl: vi.fn((id: string) => of(`blob:cached-${id}`)),
-      getFileUrl: vi.fn(() => of('blob:uncached')),
-      retainCachedFileUrl: vi.fn(),
-      releaseCachedFileUrl: vi.fn(),
-      invalidateCachedFileUrl: vi.fn(),
-    };
+  it('refreshes media session once on image error when authenticated and marks failed if retry fails', async () => {
+    const mediaService = createMediaServiceMock();
+    const ensureMediaSession = vi.fn(() => of(void 0));
 
     await TestBed.configureTestingModule({
       imports: [MediaCardComponent],
-      providers: [{ provide: MediaService, useValue: mediaService }],
+      providers: [
+        { provide: MediaService, useValue: mediaService },
+        { provide: AuthStore, useValue: { isAuthenticated: () => true } },
+        { provide: AuthService, useValue: { ensureMediaSession } },
+      ],
     }).compileComponents();
 
     const fixture = TestBed.createComponent(MediaCardComponent);
-    fixture.componentRef.setInput('media', makeMedia({ id: 'm1' }));
-    fixture.detectChanges();
-
-    FakeIntersectionObserver.instances[0].trigger();
-    fixture.detectChanges();
-
-    expect(mediaService.retainCachedFileUrl).toHaveBeenCalledWith('blob:cached-m1');
-    expect(mediaService.releaseCachedFileUrl).not.toHaveBeenCalled();
-
-    fixture.componentRef.setInput('media', makeMedia({ id: 'm2' }));
-    fixture.detectChanges();
-
-    expect(mediaService.releaseCachedFileUrl).toHaveBeenCalledTimes(1);
-    expect(mediaService.releaseCachedFileUrl).toHaveBeenCalledWith('blob:cached-m1');
-    expect(mediaService.retainCachedFileUrl).toHaveBeenCalledWith('blob:cached-m2');
-
-    fixture.destroy();
-    expect(mediaService.releaseCachedFileUrl).toHaveBeenCalledTimes(2);
-    expect(mediaService.releaseCachedFileUrl).toHaveBeenLastCalledWith('blob:cached-m2');
-  });
-
-  it('invalidates and retries once when a cached file URL errors on img load', async () => {
-    const mediaService = {
-      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
-      getPosterUrl: vi.fn(() => of('blob:poster')),
-      getCachedFileUrl: vi
-        .fn()
-        .mockReturnValueOnce(of('blob:cached-stale'))
-        .mockReturnValueOnce(of('blob:cached-fresh')),
-      getFileUrl: vi.fn(() => of('blob:uncached')),
-      retainCachedFileUrl: vi.fn(),
-      releaseCachedFileUrl: vi.fn(),
-      invalidateCachedFileUrl: vi.fn(),
-    };
-
-    await TestBed.configureTestingModule({
-      imports: [MediaCardComponent],
-      providers: [{ provide: MediaService, useValue: mediaService }],
-    }).compileComponents();
-
-    const fixture = TestBed.createComponent(MediaCardComponent);
-    fixture.componentRef.setInput('media', makeMedia({ id: 'm1' }));
+    fixture.componentRef.setInput('media', makeMedia({ id: 'm1', version: 1 }));
     fixture.detectChanges();
 
     FakeIntersectionObserver.instances[0].trigger();
     fixture.detectChanges();
 
     const img = fixture.nativeElement.querySelector('img') as HTMLImageElement;
-    expect(img.getAttribute('src')).toBe('blob:cached-stale');
+    expect(img.getAttribute('src')).toBe('/api/v1/media/m1/preview?v=1');
 
     img.dispatchEvent(new Event('error'));
     fixture.detectChanges();
 
-    expect(mediaService.invalidateCachedFileUrl).toHaveBeenCalledTimes(1);
-    expect(mediaService.invalidateCachedFileUrl).toHaveBeenCalledWith('m1');
-    expect(mediaService.releaseCachedFileUrl).toHaveBeenCalledWith('blob:cached-stale');
-    expect(mediaService.getCachedFileUrl).toHaveBeenCalledTimes(2);
-    expect(mediaService.retainCachedFileUrl).toHaveBeenCalledWith('blob:cached-fresh');
-    expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('blob:cached-fresh');
+    expect(ensureMediaSession).toHaveBeenCalledTimes(1);
+    expect(ensureMediaSession).toHaveBeenCalledWith(true);
+    expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe(
+      '/api/v1/media/m1/preview?v=1&retry=1',
+    );
+    expect(fixture.componentInstance.failed()).toBe(false);
 
-    // A second error for the same media.id must not loop indefinitely.
+    // Second error for the same media id does not retry again and marks failed
     (fixture.nativeElement.querySelector('img') as HTMLImageElement).dispatchEvent(new Event('error'));
     fixture.detectChanges();
 
-    expect(mediaService.invalidateCachedFileUrl).toHaveBeenCalledTimes(1);
-    expect(mediaService.getCachedFileUrl).toHaveBeenCalledTimes(2);
+    expect(ensureMediaSession).toHaveBeenCalledTimes(1);
+    expect(fixture.componentInstance.failed()).toBe(true);
+    expect(fixture.nativeElement.querySelector('img')).toBeNull();
+  });
+
+  it('marks failed when ensureMediaSession errors on image error', async () => {
+    const mediaService = createMediaServiceMock();
+    const ensureMediaSession = vi.fn(() => throwError(() => new Error('unauthorized')));
+
+    await TestBed.configureTestingModule({
+      imports: [MediaCardComponent],
+      providers: [
+        { provide: MediaService, useValue: mediaService },
+        { provide: AuthStore, useValue: { isAuthenticated: () => true } },
+        { provide: AuthService, useValue: { ensureMediaSession } },
+      ],
+    }).compileComponents();
+
+    const fixture = TestBed.createComponent(MediaCardComponent);
+    fixture.componentRef.setInput('media', makeMedia({ id: 'm1' }));
+    fixture.detectChanges();
+
+    FakeIntersectionObserver.instances[0].trigger();
+    fixture.detectChanges();
+
+    (fixture.nativeElement.querySelector('img') as HTMLImageElement).dispatchEvent(new Event('error'));
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.failed()).toBe(true);
+    expect(fixture.nativeElement.querySelector('img')).toBeNull();
   });
 });

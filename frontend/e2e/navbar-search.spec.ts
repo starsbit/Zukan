@@ -192,7 +192,15 @@ async function registerMobileGalleryRoutes(page: Page, searchRequests: URL[]): P
     });
   });
 
-  await page.route('**/api/v1/media/*/thumbnail', async (route) => {
+  await page.route('**/api/v1/media/*/preview*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="12"><rect width="16" height="12" fill="#7aa37a"/></svg>',
+    });
+  });
+
+  await page.route('**/api/v1/media/*/thumbnail*', async (route) => {
     await route.fulfill({
       status: 200,
       contentType: 'image/svg+xml',
@@ -512,7 +520,7 @@ async function registerAdvancedFilterRoutes(
     });
   });
 
-  await page.route('**/api/v1/media/*/thumbnail', async (route) => {
+  await page.route('**/api/v1/media/*/preview*', async (route) => {
     await route.fulfill({
       status: 200,
       contentType: 'image/svg+xml',
@@ -520,7 +528,15 @@ async function registerAdvancedFilterRoutes(
     });
   });
 
-  await page.route('**/api/v1/media/*/poster', async (route) => {
+  await page.route('**/api/v1/media/*/thumbnail*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="12"><rect width="16" height="12" fill="#7aa37a"/></svg>',
+    });
+  });
+
+  await page.route('**/api/v1/media/*/poster*', async (route) => {
     await route.fulfill({
       status: 200,
       contentType: 'image/svg+xml',
@@ -528,7 +544,7 @@ async function registerAdvancedFilterRoutes(
     });
   });
 
-  await page.route('**/api/v1/media/*/file', async (route) => {
+  await page.route('**/api/v1/media/*/file*', async (route) => {
     await route.fulfill({
       status: 200,
       contentType: 'image/gif',

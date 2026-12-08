@@ -56,7 +56,6 @@ def _media_read_payload(media_id: str) -> dict:
         "poster_status": "not_applicable",
         "ocr_text": None,
         "is_favorited": False,
-        "favorite_count": 0,
     }
 
 def _preview_media(media_id: uuid.UUID, **overrides):
@@ -290,33 +289,8 @@ def test_media_timeline_contract(api_client, monkeypatch):
     assert captured['series_mode'] == 'and'
 
 def test_character_suggestions_contract(api_client, monkeypatch):
-    captured = {}
 
-    async def _fake_list(self, user, q, limit, scope='accessible'):
-        captured.update({'q': q, 'limit': limit, 'scope': scope})
-        return [{'name': 'Saber', 'media_count': 3}]
-    monkeypatch.setattr(MediaQueryService, 'list_character_suggestions', _fake_list)
-    response = api_client.get('/api/v1/media/character-suggestions', params={'q': 'Sab', 'limit': 5, 'scope': 'owner'})
-    assert response.status_code == 200
-    assert response.json() == [{'name': 'Saber', 'media_count': 3}]
-    assert captured == {'q': 'Sab', 'limit': 5, 'scope': 'owner'}
-
-def test_series_suggestions_contract(api_client, monkeypatch):
-    captured = {}
-
-    async def _fake_list(self, user, q, limit, scope='accessible'):
-        captured.update({'q': q, 'limit': limit, 'scope': scope})
-        return [{'name': 'Fate/stay night', 'media_count': 4}]
-    monkeypatch.setattr(MediaQueryService, 'list_series_suggestions', _fake_list)
-    response = api_client.get('/api/v1/media/series-suggestions', params={'q': 'Fate', 'limit': 6, 'scope': 'owner'})
-    assert response.status_code == 200
-    assert response.json() == [{'name': 'Fate/stay night', 'media_count': 4}]
-    assert captured == {'q': 'Fate', 'limit': 6, 'scope': 'owner'}
-
-def test_character_suggestions_contract(api_client, monkeypatch):
-
-    async def _fake_suggestions(self, user, q, limit, scope='accessible'):
-        assert scope == 'accessible'
+    async def _fake_suggestions(self, user, q, limit):
         return [{'name': 'Saber', 'media_count': 2}]
     monkeypatch.setattr(MediaQueryService, 'list_character_suggestions', _fake_suggestions)
     response = api_client.get('/api/v1/media/character-suggestions', params={'q': 'Sa', 'limit': 10})
@@ -325,10 +299,9 @@ def test_character_suggestions_contract(api_client, monkeypatch):
 
 def test_series_suggestions_contract(api_client, monkeypatch):
 
-    async def _fake_suggestions(self, user, q, limit, scope='accessible'):
+    async def _fake_suggestions(self, user, q, limit):
         assert q == 'S'
         assert limit == 6
-        assert scope == 'accessible'
         return [{'name': 'Fate/stay night', 'media_count': 2}]
     monkeypatch.setattr(MediaQueryService, 'list_series_suggestions', _fake_suggestions)
     response = api_client.get('/api/v1/media/series-suggestions', params={'q': 'S', 'limit': 6})
@@ -689,65 +662,64 @@ def test_get_media_thumbnail_contract(api_client, monkeypatch, tmp_path):
     assert response.headers["content-type"].startswith("image/webp")
 
 def test_get_media_poster_contract(api_client, monkeypatch, tmp_path):
-    poster_path = tmp_path / "poster.png"
-    poster_path.write_bytes(b"poster")
+    poster_png = tmp_path / "poster.png"
+    poster_png.write_bytes(b"poster")
+    poster_webp = tmp_path / "poster.webp"
+    poster_webp.write_bytes(b"poster-webp")
+
+    state = {"path": str(poster_png)}
 
     async def _fake_visible(self, media_id, user):
-        return SimpleNamespace(poster_path=str(poster_path))
+        return SimpleNamespace(poster_path=state["path"])
 
     monkeypatch.setattr(MediaQueryService, "get_visible_media", _fake_visible)
 
     response = api_client.get(f"/api/v1/media/{uuid.uuid4()}/poster")
-
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("image/png")
 
-
-def test_list_and_search_media_default_include_total_by_cursor(api_client, monkeypatch):
-    captured = []
-
-    async def _fake_list(self, **kwargs):
-        captured.append(kwargs["include_total"])
-        return {"total": None, "next_cursor": None, "has_more": False, "page_size": 5, "items": []}
-
-    monkeypatch.setattr(MediaQueryService, "list_media", _fake_list)
-
-    api_client.get("/api/v1/media", params={"page_size": 5})
-    api_client.get("/api/v1/media", params={"page_size": 5, "after": "cursor-1"})
-    api_client.get("/api/v1/media", params={"page_size": 5, "after": "cursor-1", "include_total": "true"})
-    api_client.get("/api/v1/media/search", params={"page_size": 5, "after": "cursor-2"})
-
-    assert captured == [True, False, True, False]
+    state["path"] = str(poster_webp)
+    response_webp = api_client.get(f"/api/v1/media/{uuid.uuid4()}/poster")
+    assert response_webp.status_code == 200
+    assert response_webp.headers["content-type"].startswith("image/webp")
 
 
 def test_media_assets_emit_cache_headers_and_support_if_none_match(api_client, monkeypatch, tmp_path):
     media_id = uuid.uuid4()
     file_path = tmp_path / "a.webp"
     thumb_path = tmp_path / "thumb.webp"
-    poster_path = tmp_path / "poster.png"
+    poster_path = tmp_path / "poster.webp"
+    preview_path = tmp_path / "preview.webp"
     file_path.write_bytes(b"file-bytes")
     thumb_path.write_bytes(b"thumb-bytes")
     poster_path.write_bytes(b"poster-bytes")
+    preview_path.write_bytes(b"preview-bytes")
 
     async def _fake_visible(self, requested_media_id, user):
         return SimpleNamespace(
             id=media_id,
             version=4,
+            media_type=MediaType.VIDEO,
             filepath=str(file_path),
             thumbnail_path=str(thumb_path),
             poster_path=str(poster_path),
-            mime_type="image/webp",
+            preview_path=str(preview_path),
+            mime_type="video/mp4",
         )
 
     monkeypatch.setattr(MediaQueryService, "get_visible_media", _fake_visible)
 
     expected_cache_control = "private, max-age=86400, stale-while-revalidate=604800"
-    for variant in ("file", "thumbnail", "poster"):
+    for variant in ("file", "preview", "thumbnail", "poster"):
         first = api_client.get(f"/api/v1/media/{media_id}/{variant}")
         assert first.status_code == 200
         assert first.headers["cache-control"] == expected_cache_control
         expected_etag = f'"{media_id}-4-{variant}"'
         assert first.headers["etag"] == expected_etag
+
+        versioned = api_client.get(f"/api/v1/media/{media_id}/{variant}", params={"v": "4"})
+        assert versioned.status_code == 200
+        assert versioned.headers["cache-control"] == "private, max-age=31536000, immutable"
 
         not_modified = api_client.get(
             f"/api/v1/media/{media_id}/{variant}",
@@ -756,6 +728,90 @@ def test_media_assets_emit_cache_headers_and_support_if_none_match(api_client, m
         assert not_modified.status_code == 304
         assert not_modified.headers["cache-control"] == expected_cache_control
         assert not_modified.headers["etag"] == expected_etag
+
+
+def test_get_media_preview_fallbacks_and_x_accel_redirect(api_client, monkeypatch, tmp_path):
+    media_id = uuid.uuid4()
+    img_path = tmp_path / "orig.png"
+    gif_path = tmp_path / "anim.gif"
+    poster_path = tmp_path / "poster.webp"
+    thumb_path = tmp_path / "thumb.webp"
+    preview_path = tmp_path / "preview.webp"
+    img_path.write_bytes(b"orig-png")
+    gif_path.write_bytes(b"gif-bytes")
+    poster_path.write_bytes(b"poster-webp")
+    thumb_path.write_bytes(b"thumb-webp")
+    preview_path.write_bytes(b"preview-webp")
+
+    current = SimpleNamespace(
+        id=media_id,
+        version=2,
+        media_type=MediaType.IMAGE,
+        filepath=str(img_path),
+        thumbnail_path=str(thumb_path),
+        poster_path=None,
+        preview_path=None,
+        mime_type="image/png",
+        original_filename="hello world.png",
+        filename="orig.png",
+    )
+
+    async def _fake_visible(self, requested_media_id, user):
+        return current
+
+    monkeypatch.setattr(MediaQueryService, "get_visible_media", _fake_visible)
+
+    # Image without preview_path falls back to filepath with short Cache-Control and preview-fallback ETag.
+    res = api_client.get(f"/api/v1/media/{media_id}/preview", params={"v": "2"})
+    assert res.status_code == 200
+    assert res.content == b"orig-png"
+    assert res.headers["content-type"].startswith("image/png")
+    assert res.headers["cache-control"] == "private, max-age=300"
+    assert res.headers["etag"] == f'"{media_id}-2-preview-fallback"'
+
+    # GIF/VIDEO fallback order: poster -> thumbnail -> gif filepath -> 404 for video.
+    current.media_type = MediaType.VIDEO
+    current.poster_path = str(poster_path)
+    res_vid_poster = api_client.get(f"/api/v1/media/{media_id}/preview")
+    assert res_vid_poster.status_code == 200
+    assert res_vid_poster.headers["content-type"].startswith("image/webp")
+    assert res_vid_poster.headers["cache-control"] == "private, max-age=300"
+
+    current.poster_path = None
+    res_vid_thumb = api_client.get(f"/api/v1/media/{media_id}/preview")
+    assert res_vid_thumb.status_code == 200
+    assert res_vid_thumb.content == b"thumb-webp"
+
+    current.thumbnail_path = None
+    assert api_client.get(f"/api/v1/media/{media_id}/preview").status_code == 404
+
+    current.media_type = MediaType.GIF
+    current.filepath = str(gif_path)
+    current.mime_type = "image/gif"
+    res_gif = api_client.get(f"/api/v1/media/{media_id}/preview")
+    assert res_gif.status_code == 200
+    assert res_gif.content == b"gif-bytes"
+    assert res_gif.headers["content-type"].startswith("image/gif")
+
+    # Ready preview with X-Accel-Redirect enabled under relative paths.
+    rel_dir = tmp_path / ".zukan" / "previews" / "ab"
+    rel_dir.mkdir(parents=True)
+    rel_preview = rel_dir / "abcd.webp"
+    rel_preview.write_bytes(b"ready-preview")
+    monkeypatch.setattr(settings, "storage_dir", tmp_path)
+    monkeypatch.setattr(settings, "library_paths_relative", True)
+    monkeypatch.setattr(settings, "x_accel_redirect_enabled", True)
+    monkeypatch.setattr(settings, "x_accel_redirect_prefix", "/internal-library")
+    monkeypatch.setattr(
+        "backend.app.services.library_storage.storage_available", lambda: True
+    )
+    current.preview_path = ".zukan/previews/ab/abcd.webp"
+    accel_res = api_client.get(f"/api/v1/media/{media_id}/preview", params={"v": "2"})
+    assert accel_res.status_code == 200
+    assert accel_res.content == b""
+    assert accel_res.headers["x-accel-redirect"] == "/internal-library/.zukan/previews/ab/abcd.webp"
+    assert "hello%20world.png" in accel_res.headers["content-disposition"]
+    assert accel_res.headers["cache-control"] == "private, max-age=31536000, immutable"
 
 def test_delete_media_contract(api_client, monkeypatch):
     async def _fake_delete(self, media_id, user):

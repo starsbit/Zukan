@@ -60,7 +60,11 @@ async function setupHomeMocks(page: Page, options: { initiallyFavorited?: boolea
     });
   });
 
-  await page.route('**/api/v1/media/*/thumbnail', async (route: Route) => {
+  await page.route('**/api/v1/media/*/preview*', async (route: Route) => {
+    await route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 });
+  });
+
+  await page.route('**/api/v1/media/*/thumbnail*', async (route: Route) => {
     await route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1X1 });
   });
 

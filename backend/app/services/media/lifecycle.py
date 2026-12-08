@@ -36,7 +36,13 @@ class MediaLifecycleService:
 
         await MediaRepository(self._db).delete(media)
         if delete_files:
-            await run_storage_io(delete_media_files, media.filepath, media.poster_path, media.thumbnail_path)
+            await run_storage_io(
+                delete_media_files,
+                media.filepath,
+                media.poster_path,
+                media.thumbnail_path,
+                getattr(media, "preview_path", None),
+            )
         logger.info("Purged media record media_id=%s", media.id)
 
     async def soft_delete_media(self, media_id: uuid.UUID, user: User) -> None:

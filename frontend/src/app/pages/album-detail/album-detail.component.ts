@@ -159,6 +159,10 @@ export class AlbumDetailComponent {
       });
   }
 
+  onHeaderPreviewError(failedUrl: string): void {
+    this.headerPreviewUrls.update((urls) => urls.filter((url) => url !== failedUrl));
+  }
+
   editAlbum(): void {
     const album = this.album();
     if (!album || !this.canEdit()) {

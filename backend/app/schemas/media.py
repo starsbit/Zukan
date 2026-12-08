@@ -123,8 +123,21 @@ class MediaRead(BaseModel):
         default=False,
         description="Whether the current user has favorited this media item.",
     )
-    favorite_count: int = Field(
-        default=0, description="Number of users who have favorited this media."
+    preview_width: int | None = Field(
+        default=None,
+        description="Width in pixels of the generated display preview, when available.",
+    )
+    preview_height: int | None = Field(
+        default=None,
+        description="Height in pixels of the generated display preview, when available.",
+    )
+    dominant_color: str | None = Field(
+        default=None,
+        description="Dominant hex color (#rrggbb) extracted from the media.",
+    )
+    has_preview: bool = Field(
+        default=False,
+        description="Whether a dedicated display preview image has been generated.",
     )
 
 

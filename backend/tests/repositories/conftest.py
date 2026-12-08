@@ -13,7 +13,7 @@ from backend.app.models.embeddings import MediaEmbedding
 from backend.app.models.library_classification import LibraryClassificationFeedback
 from backend.app.models.media import Media, MediaType, ProcessingStatus, TaggingStatus
 from backend.app.models.media_interactions import UserFavorite
-from backend.app.models.notifications import AppAnnouncement, Notification, NotificationType
+from backend.app.models.notifications import Notification, NotificationType
 from backend.app.models.processing import BatchStatus, BatchType, ImportBatch, ImportBatchItem, ItemStatus
 from backend.app.models.relations import MediaEntity, MediaEntityType, MediaExternalRef
 from backend.app.models.tags import MediaTag, Tag

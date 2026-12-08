@@ -376,11 +376,9 @@ export class GalleryStore {
 
   toggleFavorite(media: MediaRead): Observable<MediaRead> {
     const next = !media.is_favorited;
-    const countDelta = next ? 1 : -1;
     const optimisticMedia = {
       ...media,
       is_favorited: next,
-      favorite_count: Math.max(0, (media.favorite_count ?? 0) + countDelta),
     };
 
     this.patchExisting(optimisticMedia);
@@ -588,7 +586,6 @@ export class GalleryStore {
         mediaType === MediaType.VIDEO ? ProcessingStatus.PENDING : ProcessingStatus.NOT_APPLICABLE,
       ocr_text: null,
       is_favorited: false,
-      favorite_count: 0,
       client_preview_url:
         mediaType === MediaType.IMAGE || mediaType === MediaType.GIF
           ? URL.createObjectURL(file)

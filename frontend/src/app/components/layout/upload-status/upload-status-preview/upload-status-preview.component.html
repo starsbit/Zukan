@@ -4,7 +4,7 @@
   (zukanLazyViewportVisible)="onViewportVisible()"
 >
   @if (hasPreview()) {
-    <img [src]="previewUrl()" alt="" class="preview-image" loading="lazy" />
+    <img [src]="previewUrl()" alt="" class="preview-image" loading="lazy" (error)="onImageError()" />
   } @else {
     <mat-icon>image</mat-icon>
   }

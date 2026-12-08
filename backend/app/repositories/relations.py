@@ -11,7 +11,6 @@ from backend.app.models.relations import (
     MediaExternalRef,
     OwnedEntity,
 )
-from backend.app.schemas import MetadataListScope
 from backend.app.utils.media_common import normalize_manual_entity_names
 from backend.app.utils.pagination import apply_cursor_where_expr
 from backend.app.utils.search import (
@@ -309,14 +308,12 @@ class MediaEntityRepository:
         user: User,
         query: str,
         limit: int,
-        scope: MetadataListScope = MetadataListScope.ACCESSIBLE,
     ) -> list[dict]:
         return await self._list_entity_suggestions(
             user=user,
             entity_type=MediaEntityType.character,
             query=query,
             limit=limit,
-            scope=scope,
         )
 
     async def list_series_suggestions(
@@ -325,14 +322,12 @@ class MediaEntityRepository:
         user: User,
         query: str,
         limit: int,
-        scope: MetadataListScope = MetadataListScope.ACCESSIBLE,
     ) -> list[dict]:
         return await self._list_entity_suggestions(
             user=user,
             entity_type=MediaEntityType.series,
             query=query,
             limit=limit,
-            scope=scope,
         )
 
     async def _list_entity_suggestions(
@@ -342,7 +337,6 @@ class MediaEntityRepository:
         entity_type: MediaEntityType,
         query: str,
         limit: int,
-        scope: MetadataListScope,
     ) -> list[dict]:
         entity_type_expr = func.coalesce(
             OwnedEntity.entity_type, MediaEntity.entity_type
@@ -382,42 +376,15 @@ class MediaEntityRepository:
         user: User,
         entity_type: MediaEntityType,
         query: str | None,
-        scope: MetadataListScope,
     ):
-        if scope == MetadataListScope.OWNER:
-            stmt = select(
-                OwnedEntity.id.label("id"),
-                OwnedEntity.name.label("name"),
-                OwnedEntity.media_count.label("media_count"),
-            ).where(OwnedEntity.entity_type == entity_type)
-            if query:
-                conditions = _metadata_name_query_conditions(
-                    OwnedEntity.name, OwnedEntity.normalized_name, query
-                )
-                stmt = stmt.where(or_(*conditions))
-            return stmt
-        entity_type_expr = func.coalesce(
-            OwnedEntity.entity_type, MediaEntity.entity_type
-        )
-        name_expr = func.coalesce(OwnedEntity.name, MediaEntity.name)
-        normalized_name_expr = func.coalesce(
-            OwnedEntity.normalized_name, _normalized_media_entity_name_expr()
-        )
-        stmt = (
-            select(
-                func.min(OwnedEntity.id).label("id"),
-                name_expr.label("name"),
-                func.count(MediaEntity.media_id.distinct()).label("media_count"),
-            )
-            .select_from(MediaEntity)
-            .outerjoin(OwnedEntity, MediaEntity.entity_id == OwnedEntity.id)
-            .join(Media, Media.id == MediaEntity.media_id)
-            .where(entity_type_expr == entity_type, Media.deleted_at.is_(None))
-            .group_by(name_expr)
-        )
+        stmt = select(
+            OwnedEntity.id.label("id"),
+            OwnedEntity.name.label("name"),
+            OwnedEntity.media_count.label("media_count"),
+        ).where(OwnedEntity.entity_type == entity_type)
         if query:
             conditions = _metadata_name_query_conditions(
-                name_expr, normalized_name_expr, query
+                OwnedEntity.name, OwnedEntity.normalized_name, query
             )
             stmt = stmt.where(or_(*conditions))
         return stmt
@@ -428,9 +395,8 @@ class MediaEntityRepository:
         user: User,
         entity_type: MediaEntityType,
         query: str | None,
-        scope: MetadataListScope = MetadataListScope.ACCESSIBLE,
     ) -> int:
-        base_stmt = self._entity_name_count_stmt(user=user, entity_type=entity_type, query=query, scope=scope)
+        base_stmt = self._entity_name_count_stmt(user=user, entity_type=entity_type, query=query)
         return (await self.db.execute(select(func.count()).select_from(base_stmt.subquery()))).scalar_one()
 
     async def list_entity_names(
@@ -439,9 +405,8 @@ class MediaEntityRepository:
         user: User,
         entity_type: MediaEntityType,
         query: str | None,
-        scope: MetadataListScope = MetadataListScope.ACCESSIBLE,
     ):
-        stmt = self._entity_name_count_stmt(user=user, entity_type=entity_type, query=query, scope=scope)
+        stmt = self._entity_name_count_stmt(user=user, entity_type=entity_type, query=query)
         return (await self.db.execute(stmt)).all()
 
     async def list_entity_names_page(
@@ -450,7 +415,6 @@ class MediaEntityRepository:
         user: User,
         entity_type: MediaEntityType,
         query: str | None,
-        scope: MetadataListScope = MetadataListScope.ACCESSIBLE,
         sort_by: str = "media_count",
         sort_order: str = "desc",
         after_val: str | int | None = None,
@@ -458,7 +422,7 @@ class MediaEntityRepository:
         limit: int = 100,
     ):
         subq = self._entity_name_count_stmt(
-            user=user, entity_type=entity_type, query=query, scope=scope
+            user=user, entity_type=entity_type, query=query
         ).subquery()
         stmt = select(subq.c.id, subq.c.name, subq.c.media_count)
         sort_expr = subq.c.name if sort_by == "name" else subq.c.media_count

@@ -87,7 +87,15 @@ async function registerDateFilterRoutes(
     await route.fulfill({ json: FULL_TIMELINE });
   });
 
-  await page.route('**/api/v1/media/*/thumbnail', async (route: Route) => {
+  await page.route('**/api/v1/media/*/preview*', async (route: Route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="3"><rect width="4" height="3" fill="#888"/></svg>',
+    });
+  });
+
+  await page.route('**/api/v1/media/*/thumbnail*', async (route: Route) => {
     await route.fulfill({
       status: 200,
       contentType: 'image/svg+xml',

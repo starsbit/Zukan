@@ -14,8 +14,7 @@ _RESULT = {
 
 
 def test_list_tags_contract(api_client, monkeypatch):
-    async def _fake_list(self, user, after, page_size, category, query, sort_by, sort_order, scope):
-        assert scope == "owner"
+    async def _fake_list(self, user, after, page_size, category, query, sort_by, sort_order):
         return {
             "total": 1,
             "next_cursor": None,
@@ -35,7 +34,7 @@ def test_list_tags_contract(api_client, monkeypatch):
 
     monkeypatch.setattr(TagService, "list_tags", _fake_list)
 
-    response = api_client.get("/api/v1/tags", params={"q": "cat", "page_size": 5, "scope": "owner"})
+    response = api_client.get("/api/v1/tags", params={"q": "cat", "page_size": 5})
 
     assert response.status_code == 200
     payload = response.json()
@@ -43,9 +42,8 @@ def test_list_tags_contract(api_client, monkeypatch):
 
 
 def test_list_character_names_contract(api_client, monkeypatch):
-    async def _fake_list(self, user, after, page_size, query, sort_by, sort_order, scope):
+    async def _fake_list(self, user, after, page_size, query, sort_by, sort_order):
         assert query == "Sab"
-        assert scope == "owner"
         return {
             "total": 1,
             "next_cursor": None,
@@ -61,7 +59,7 @@ def test_list_character_names_contract(api_client, monkeypatch):
 
     monkeypatch.setattr(RelationService, "list_character_names", _fake_list)
 
-    response = api_client.get("/api/v1/character-names", params={"q": "Sab", "page_size": 5, "scope": "owner"})
+    response = api_client.get("/api/v1/character-names", params={"q": "Sab", "page_size": 5})
 
     assert response.status_code == 200
     payload = response.json()
@@ -69,9 +67,8 @@ def test_list_character_names_contract(api_client, monkeypatch):
 
 
 def test_list_series_names_contract(api_client, monkeypatch):
-    async def _fake_list(self, user, after, page_size, query, sort_by, sort_order, scope):
+    async def _fake_list(self, user, after, page_size, query, sort_by, sort_order):
         assert query == "Fa"
-        assert scope == "owner"
         return {
             "total": 1,
             "next_cursor": None,
@@ -87,7 +84,7 @@ def test_list_series_names_contract(api_client, monkeypatch):
 
     monkeypatch.setattr(RelationService, "list_series_names", _fake_list)
 
-    response = api_client.get("/api/v1/series-names", params={"q": "Fa", "page_size": 5, "scope": "owner"})
+    response = api_client.get("/api/v1/series-names", params={"q": "Fa", "page_size": 5})
 
     assert response.status_code == 200
     payload = response.json()

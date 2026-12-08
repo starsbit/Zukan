@@ -27,7 +27,7 @@ import {
   LibraryClassificationFeedbackRead,
   LibraryClassificationSuggestionResponse,
 } from '../../models/processing';
-import { CharacterSuggestion, MetadataListScope, SeriesSuggestion } from '../../models/tags';
+import { CharacterSuggestion, SeriesSuggestion } from '../../models/tags';
 import { MediaTimeline } from '../../models/timeline';
 import { normalizeMetadataNameForSubmission } from '../../utils/media-display.utils';
 
@@ -245,22 +245,19 @@ export class MediaClientService {
   getCharacterSuggestions(
     q: string,
     limit = 20,
-    scope?: MetadataListScope,
   ): Observable<CharacterSuggestion[]> {
     return this.getEntitySuggestions<CharacterSuggestion>(
       'character-suggestions',
       q,
       limit,
-      scope,
     );
   }
 
   getSeriesSuggestions(
     q: string,
     limit = 20,
-    scope?: MetadataListScope,
   ): Observable<SeriesSuggestion[]> {
-    return this.getEntitySuggestions<SeriesSuggestion>('series-suggestions', q, limit, scope);
+    return this.getEntitySuggestions<SeriesSuggestion>('series-suggestions', q, limit);
   }
 
   recordLibraryClassificationFeedback(
@@ -326,28 +323,12 @@ export class MediaClientService {
     );
   }
 
-  getFile(id: string): Observable<Blob> {
-    return this.http.get(`${this.base}/api/v1/media/${id}/file`, { responseType: 'blob' });
-  }
-
-  getThumbnail(id: string): Observable<Blob> {
-    return this.http.get(`${this.base}/api/v1/media/${id}/thumbnail`, { responseType: 'blob' });
-  }
-
-  getPoster(id: string): Observable<Blob> {
-    return this.http.get(`${this.base}/api/v1/media/${id}/poster`, { responseType: 'blob' });
-  }
-
   private getEntitySuggestions<T>(
     endpoint: string,
     q: string,
     limit: number,
-    scope?: MetadataListScope,
   ): Observable<T[]> {
-    let params = new HttpParams().set('q', normalizeEntityValue(q)).set('limit', limit);
-    if (scope != null) {
-      params = params.set('scope', scope);
-    }
+    const params = new HttpParams().set('q', normalizeEntityValue(q)).set('limit', limit);
     return this.http.get<T[]>(`${this.base}/api/v1/media/${endpoint}`, { params });
   }
 }

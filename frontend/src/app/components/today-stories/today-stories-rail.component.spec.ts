@@ -34,8 +34,12 @@ describe('TodayStoriesRailComponent', () => {
         {
           provide: MediaService,
           useValue: {
-            getThumbnailUrl: vi.fn((id: string) => of(`blob:${id}`)),
-            getPosterUrl: vi.fn((id: string) => of(`blob:${id}`)),
+            buildThumbnailUrl: vi.fn((id: string, version?: number | null) =>
+              `/api/v1/media/${id}/thumbnail${version != null ? `?v=${version}` : ''}`,
+            ),
+            buildPosterUrl: vi.fn((id: string, version?: number | null) =>
+              `/api/v1/media/${id}/poster${version != null ? `?v=${version}` : ''}`,
+            ),
           },
         },
       ],
@@ -89,8 +93,12 @@ describe('TodayStoriesRailComponent', () => {
         {
           provide: MediaService,
           useValue: {
-            getThumbnailUrl: vi.fn((id: string) => of(`blob:${id}`)),
-            getPosterUrl: vi.fn((id: string) => of(`blob:${id}`)),
+            buildThumbnailUrl: vi.fn((id: string, version?: number | null) =>
+              `/api/v1/media/${id}/thumbnail${version != null ? `?v=${version}` : ''}`,
+            ),
+            buildPosterUrl: vi.fn((id: string, version?: number | null) =>
+              `/api/v1/media/${id}/poster${version != null ? `?v=${version}` : ''}`,
+            ),
           },
         },
       ],
@@ -142,6 +150,5 @@ function makeMedia(id: string, capturedAt: string) {
     poster_status: ProcessingStatus.NOT_APPLICABLE,
     ocr_text: null,
     is_favorited: false,
-    favorite_count: 0,
   };
 }

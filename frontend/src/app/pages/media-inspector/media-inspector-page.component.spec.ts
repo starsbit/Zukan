@@ -44,7 +44,6 @@ function makeMedia(id: string) {
     poster_status: ProcessingStatus.NOT_APPLICABLE,
     ocr_text: null,
     is_favorited: false,
-    favorite_count: 0,
     tag_details: [],
     external_refs: [],
     entities: [],
@@ -59,9 +58,18 @@ async function configure(routeMediaId = 'm1', feed: ReturnType<typeof makeMedia>
     getSimilar: vi.fn(() =>
       of({ items: [{ ...makeMedia('s1'), similarity: 0.9 }], next_cursor: null, has_more: false, page_size: 40 }),
     ),
-    getFileUrl: vi.fn((id: string) => of(`blob:${id}`)),
-    getThumbnailUrl: vi.fn((id: string) => of(`blob:thumb:${id}`)),
-    getPosterUrl: vi.fn((id: string) => of(`blob:poster:${id}`)),
+    buildFileUrl: vi.fn((id: string, version?: number | null) =>
+      `/api/v1/media/${id}/file${version != null ? `?v=${version}` : ''}`,
+    ),
+    buildThumbnailUrl: vi.fn((id: string, version?: number | null) =>
+      `/api/v1/media/${id}/thumbnail${version != null ? `?v=${version}` : ''}`,
+    ),
+    buildPosterUrl: vi.fn((id: string, version?: number | null) =>
+      `/api/v1/media/${id}/poster${version != null ? `?v=${version}` : ''}`,
+    ),
+    buildPreviewUrl: vi.fn((id: string, version?: number | null) =>
+      `/api/v1/media/${id}/preview${version != null ? `?v=${version}` : ''}`,
+    ),
     update: vi.fn((id: string, body: unknown) => of({ ...makeMedia(id), ...(body as object) })),
     getCharacterSuggestions: vi.fn(() => of([])),
     getSeriesSuggestions: vi.fn(() => of([])),
@@ -112,9 +120,9 @@ describe('MediaInspectorPageComponent', () => {
     fixture.detectChanges();
 
     expect(mediaService.get).toHaveBeenCalledWith('m1');
-    expect(mediaService.getFileUrl).toHaveBeenCalledWith('m1');
+    expect(mediaService.buildFileUrl).toHaveBeenCalledWith('m1', 1);
     expect(fixture.nativeElement.textContent).toContain('m1.jpg');
-    expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('blob:m1');
+    expect(fixture.nativeElement.querySelector('img')?.getAttribute('src')).toBe('/api/v1/media/m1/file?v=1');
   });
 
   it('updates the active media when the route param changes', async () => {

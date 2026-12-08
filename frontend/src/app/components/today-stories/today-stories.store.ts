@@ -95,7 +95,6 @@ export class TodayStoriesStore {
     return {
       ...item,
       is_favorited: isFavorited,
-      favorite_count: Math.max(0, (item.favorite_count ?? 0) + (isFavorited ? 1 : -1)),
     };
   }
 

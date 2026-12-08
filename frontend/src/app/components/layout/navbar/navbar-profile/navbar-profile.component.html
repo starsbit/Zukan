@@ -6,7 +6,7 @@
   aria-label="Profile"
 >
   @if (avatarUrl(); as url) {
-    <img class="avatar-image" [src]="url" alt="" />
+    <img class="avatar-image" [src]="url" alt="" (error)="onAvatarError()" />
   } @else {
     <span>{{ avatarLetter() }}</span>
   }
@@ -17,7 +17,7 @@
     <div class="profile-header">
       <button mat-fab type="button" class="avatar-button" disabled aria-label="User avatar">
         @if (avatarUrl(); as url) {
-          <img class="avatar-image" [src]="url" alt="" />
+          <img class="avatar-image" [src]="url" alt="" (error)="onAvatarError()" />
         } @else {
           <span>{{ avatarLetter() }}</span>
         }

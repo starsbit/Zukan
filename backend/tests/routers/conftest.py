@@ -19,7 +19,11 @@ from backend.app.main import (
     request_validation_error_handler,
     v1_router,
 )
-from backend.app.routers.deps import admin_user, current_user
+from backend.app.routers.deps import (
+    admin_user,
+    current_user,
+    get_current_user_for_media_asset,
+)
 
 
 class _FakeScalarResult:
@@ -110,6 +114,9 @@ def _build_client(*, authenticated: bool, admin: bool) -> TestClient:
 
         app.dependency_overrides[current_user] = _current_user_override
         app.dependency_overrides[admin_user] = _admin_user_override
+        app.dependency_overrides[get_current_user_for_media_asset] = (
+            _current_user_override
+        )
 
     return TestClient(app)
 

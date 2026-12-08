@@ -45,4 +45,3 @@ export interface TagManagementResult {
 
 export type TagListResponse = CursorPage<TagRead>;
 export type MetadataNameListResponse = CursorPage<MetadataNameRead>;
-export type MetadataListScope = 'accessible' | 'owner';

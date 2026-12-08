@@ -59,7 +59,7 @@ describe('UploadStatusDialogComponent', () => {
       imports: [UploadStatusDialogComponent, NoopAnimationsModule],
       providers: [
         { provide: UploadTrackerService, useValue: tracker },
-        { provide: MediaService, useValue: { getThumbnailUrl: vi.fn(), getPosterUrl: vi.fn() } },
+        { provide: MediaService, useValue: { buildThumbnailUrl: vi.fn((id: string) => `/api/v1/media/${id}/thumbnail`), buildPosterUrl: vi.fn((id: string) => `/api/v1/media/${id}/poster`) } },
         { provide: MAT_DIALOG_DATA, useValue: { initialFilter: 'failed', summary: tracker.summary() } },
         { provide: MatDialogRef, useValue: { close: vi.fn() } },
       ],

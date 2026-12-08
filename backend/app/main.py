@@ -68,6 +68,7 @@ from backend.app.workers.media_workers import (
     ml_startup_state,
     post_tag_queue,  # noqa: F401
     post_tag_worker,
+    preview_backfill_worker,
     tag_queue,
     tagging_worker,
     trash_purge_worker,
@@ -135,6 +136,7 @@ async def lifespan(_api: FastAPI):
     embedding_workers: list[asyncio.Task] = []
     purge_worker: asyncio.Task | None = None
     failed_retry_worker: asyncio.Task | None = None
+    preview_worker: asyncio.Task | None = None
     ml_worker: asyncio.Task | None = None
     storage_worker: asyncio.Task | None = None
     storage_lease = None
@@ -182,6 +184,7 @@ async def lifespan(_api: FastAPI):
             embedding_workers = [asyncio.create_task(embedding_backfill_worker())]
             purge_worker = asyncio.create_task(trash_purge_worker())
             failed_retry_worker = asyncio.create_task(failed_tagging_retry_worker())
+            preview_worker = asyncio.create_task(preview_backfill_worker())
             logger.info(
                 "Background tagging workers started count=%s", settings.tagging_worker_count
             )
@@ -201,6 +204,7 @@ async def lifespan(_api: FastAPI):
                 )
             logger.info("Background trash purge worker started")
             logger.info("Background failed tagging retry worker started")
+            logger.info("Background preview backfill worker started")
         logger.info(
             "Application startup completed successfully; ML initialization continues in background"
         )
@@ -232,6 +236,8 @@ async def lifespan(_api: FastAPI):
             purge_worker.cancel()
         if failed_retry_worker is not None:
             failed_retry_worker.cancel()
+        if preview_worker is not None:
+            preview_worker.cancel()
         if ml_worker is not None:
             ml_worker.cancel()
         await tagger.shutdown()
@@ -266,6 +272,11 @@ async def lifespan(_api: FastAPI):
                 await failed_retry_worker
             except asyncio.CancelledError:
                 logger.info("Background failed tagging retry worker stopped")
+        if preview_worker is not None:
+            try:
+                await preview_worker
+            except asyncio.CancelledError:
+                logger.info("Background preview backfill worker stopped")
         if ml_worker is not None:
             try:
                 await ml_worker

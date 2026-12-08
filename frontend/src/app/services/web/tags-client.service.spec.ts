@@ -44,22 +44,20 @@ describe('TagsClientService', () => {
   });
 
   it('listCharacterNames sends GET to character name list endpoint', () => {
-    service.listCharacterNames({ q: "Jeanne D'Arc (Fate)", scope: 'owner' }).subscribe(res => expect(res).toEqual(mockNamePage));
+    service.listCharacterNames({ q: "Jeanne D'Arc (Fate)" }).subscribe(res => expect(res).toEqual(mockNamePage));
 
     const req = http.expectOne(r => r.url === '/api/v1/character-names');
     expect(req.request.method).toBe('GET');
     expect(req.request.params.get('q')).toBe("Jeanne D'Arc (Fate)");
-    expect(req.request.params.get('scope')).toBe('owner');
     req.flush(mockNamePage);
   });
 
   it('listSeriesNames sends GET to series name list endpoint', () => {
-    service.listSeriesNames({ q: 'Fate Stay Night', scope: 'owner' }).subscribe(res => expect(res).toEqual(mockNamePage));
+    service.listSeriesNames({ q: 'Fate Stay Night' }).subscribe(res => expect(res).toEqual(mockNamePage));
 
     const req = http.expectOne(r => r.url === '/api/v1/series-names');
     expect(req.request.method).toBe('GET');
     expect(req.request.params.get('q')).toBe('Fate Stay Night');
-    expect(req.request.params.get('scope')).toBe('owner');
     req.flush(mockNamePage);
   });
 

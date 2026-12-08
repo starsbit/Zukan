@@ -12,7 +12,12 @@
         >
           <span class="today-stories__media">
             @if (previewUrls()[group.coverItem.id]; as previewUrl) {
-              <img [src]="previewUrl" [alt]="group.coverItem.original_filename ?? group.coverItem.filename" loading="lazy">
+              <img
+                [src]="previewUrl"
+                [alt]="group.coverItem.original_filename ?? group.coverItem.filename"
+                loading="lazy"
+                (error)="onPreviewError(group.coverItem.id)"
+              >
             } @else {
               <span class="today-stories__fallback">{{ initials() }}</span>
             }

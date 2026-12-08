@@ -21,7 +21,6 @@ from backend.app.repositories.relations import MediaEntityRepository
 from backend.app.repositories.tags import TagRepository
 from backend.app.schemas import (
     CATEGORY_NAMES,
-    MetadataListScope,
     TagListResponse,
     TagManagementResult,
     TagRead,
@@ -72,11 +71,10 @@ class TagService:
         query: str | None = None,
         sort_by: str = "media_count",
         sort_order: str = "desc",
-        scope: MetadataListScope = MetadataListScope.ACCESSIBLE,
     ) -> TagListResponse:
         tags_repo = TagRepository(self._db)
         total = await tags_repo.count_accessible(
-            user=user, category=category, query=query, scope=scope
+            user=user, category=category, query=query
         )
         after_val = None
         after_id = None
@@ -89,7 +87,6 @@ class TagService:
             user=user,
             category=category,
             query=query,
-            scope=scope,
             sort_by=sort_by,
             sort_order=sort_order,
             after_val=after_val,

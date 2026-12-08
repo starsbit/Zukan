@@ -13,7 +13,7 @@
             class="album-card__preview-tile"
             [class.album-card__preview-tile--hero]="previewLayout() === 'trio' && index === 0"
           >
-            <img [src]="url" alt="" loading="lazy" />
+            <img [src]="url" alt="" loading="lazy" (error)="onPreviewError(url)" />
           </div>
         }
         @if (previewOverflowCount() > 0) {

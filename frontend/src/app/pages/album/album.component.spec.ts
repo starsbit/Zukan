@@ -47,7 +47,7 @@ describe('AlbumComponent', () => {
         { provide: MatDialog, useValue: dialog },
         { provide: AlbumStore, useValue: albumStore },
         { provide: AlbumsClientService, useValue: { listMedia: vi.fn(() => of({ items: [] })) } },
-        { provide: MediaService, useValue: { getThumbnailUrl: vi.fn(() => of('blob:thumb')) } },
+        { provide: MediaService, useValue: { buildThumbnailUrl: vi.fn((id: string) => `/api/v1/media/${id}/thumbnail`) } },
         { provide: ConfirmDialogService, useValue: { open: vi.fn(() => of(true)) } },
         { provide: UserStore, useValue: { currentUser: () => null } },
       ],
@@ -78,7 +78,7 @@ describe('AlbumComponent', () => {
     const dialog = {
       open: vi.fn(() => ({ afterClosed: () => of(undefined) })),
     };
-    const getThumbnailUrl = vi.fn(() => of('blob:thumb'));
+    const buildThumbnailUrl = vi.fn((id: string) => `/api/v1/media/${id}/thumbnail`);
     const albumStore = {
       items: () => [
         {
@@ -110,7 +110,7 @@ describe('AlbumComponent', () => {
         { provide: MatDialog, useValue: dialog },
         { provide: AlbumStore, useValue: albumStore },
         { provide: AlbumsClientService, useValue: { listMedia: vi.fn(() => of({ items: [] })) } },
-        { provide: MediaService, useValue: { getThumbnailUrl } },
+        { provide: MediaService, useValue: { buildThumbnailUrl } },
         { provide: ConfirmDialogService, useValue: { open: vi.fn(() => of(true)) } },
         { provide: UserStore, useValue: { isAdmin: () => false } },
       ],
@@ -127,6 +127,6 @@ describe('AlbumComponent', () => {
     const card = fixture.debugElement.query(By.directive(AlbumCardComponent))
       .componentInstance as AlbumCardComponent;
     card.onViewportVisible();
-    expect(getThumbnailUrl).toHaveBeenCalledWith('m-cover');
+    expect(buildThumbnailUrl).toHaveBeenCalledWith('m-cover');
   });
 });

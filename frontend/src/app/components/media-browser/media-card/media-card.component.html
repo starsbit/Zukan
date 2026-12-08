@@ -20,7 +20,7 @@
   (pointerleave)="onPointerRelease($event)"
   (dragstart)="onDragStart($event)"
 >
-  <div class="media-card__surface">
+  <div class="media-card__surface" [style.background-color]="surfaceBackgroundColor()">
     @if (showSelectionControl()) {
       <button
         mat-icon-button
@@ -60,11 +60,12 @@
       }
     </div>
 
-    @if (showVideoPreview() && originalUrl(); as videoUrl) {
+    @if (showVideoPreview() && videoUrl(); as videoSrc) {
       <video
         #videoPreview
         class="media-card__image"
-        [src]="videoUrl"
+        [src]="videoSrc"
+        [poster]="previewUrl()"
         [autoplay]="true"
         [muted]="true"
         [loop]="true"
@@ -79,19 +80,18 @@
         [alt]="media().original_filename ?? media().filename"
         loading="lazy"
         decoding="async"
+        (load)="onImageLoad()"
         (error)="onImageError()"
       />
     } @else {
       <div
         class="media-card__placeholder"
-        [class.media-card__placeholder--loading]="loading() || isProcessing()"
+        [class.media-card__placeholder--loading]="isProcessing()"
       >
-        @if (loading() || isProcessing()) {
+        @if (isProcessing()) {
           <span class="media-card__placeholder-spinner" aria-hidden="true"></span>
         }
-        @if (!loading()) {
-          <span>{{ media().metadata.captured_at.slice(0, 10) }}</span>
-        }
+        <span>{{ media().metadata.captured_at.slice(0, 10) }}</span>
       </div>
     }
 
@@ -118,9 +118,6 @@
             <mat-icon aria-hidden="true">{{
               isFavorited() ? 'favorite' : 'favorite_border'
             }}</mat-icon>
-            @if (favoriteCount() > 0) {
-              <span class="media-card__favorite-count">{{ favoriteCount() }}</span>
-            }
           </button>
         }
       </div>

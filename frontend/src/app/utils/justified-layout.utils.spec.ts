@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { MediaRead, MediaType, ProcessingStatus, TaggingStatus } from '../models/media';
 import {
+  aspectRatioForMedia,
   buildSkeletonDayGroup,
   estimateBucketHeight,
   estimateMonthGroupHeight,
@@ -37,11 +38,21 @@ function makeMedia(id: string, width = 400, height = 300): MediaRead {
     poster_status: ProcessingStatus.NOT_APPLICABLE,
     ocr_text: null,
     is_favorited: false,
-    favorite_count: 0,
   };
 }
 
 describe('justified-layout.utils', () => {
+  it('prefers preview dimensions over metadata dimensions in aspectRatioForMedia', () => {
+    const media: MediaRead = {
+      ...makeMedia('m1', 400, 300),
+      preview_width: 300,
+      preview_height: 400,
+    };
+
+    expect(aspectRatioForMedia(media)).toBeCloseTo(0.75, 4);
+    expect(aspectRatioForMedia(makeMedia('m2', 400, 300))).toBeCloseTo(4 / 3, 4);
+  });
+
   it('computes responsive row heights and gaps', () => {
     expect(preferredRowHeight(380)).toBe(152);
     expect(preferredRowHeight(500)).toBe(168);

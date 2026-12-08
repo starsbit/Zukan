@@ -1,7 +1,5 @@
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, input, signal, untracked } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, input, signal } from '@angular/core';
 import { MatIconModule } from '@angular/material/icon';
-import { EMPTY, catchError } from 'rxjs';
 import { LazyViewportDirective } from '../../../../directives/lazy-viewport.directive';
 import { MediaService } from '../../../../services/media.service';
 
@@ -15,60 +13,50 @@ import { MediaService } from '../../../../services/media.service';
 })
 export class UploadStatusPreviewComponent {
   readonly mediaId = input<string | null>(null);
+  readonly clientPreviewUrl = input<string | null>(null);
 
-  private readonly destroyRef = inject(DestroyRef);
   private readonly mediaService = inject(MediaService);
-  private lastMediaId: string | null = null;
-  private hasRequestedPreview = false;
+  private readonly fallbackStage = signal<'thumbnail' | 'poster' | 'failed'>('thumbnail');
 
   readonly visible = signal(false);
-  readonly previewUrl = signal<string | null>(null);
-  readonly failed = signal(false);
+  readonly failed = computed(() => this.fallbackStage() === 'failed');
+  readonly previewUrl = computed(() => {
+    const clientUrl = this.clientPreviewUrl();
+    if (clientUrl) {
+      return clientUrl;
+    }
+
+    const mediaId = this.mediaId();
+    if (!this.visible() || !mediaId || this.fallbackStage() === 'failed') {
+      return null;
+    }
+
+    return this.fallbackStage() === 'poster'
+      ? this.mediaService.buildPosterUrl(mediaId)
+      : this.mediaService.buildThumbnailUrl(mediaId);
+  });
   readonly hasPreview = computed(() => !!this.previewUrl() && !this.failed());
 
   constructor() {
     effect(() => {
-      const mediaId = this.mediaId();
-      if (mediaId !== this.lastMediaId) {
-        this.lastMediaId = mediaId;
-        this.hasRequestedPreview = false;
-        this.previewUrl.set(null);
-        this.failed.set(false);
-      }
-
-      if (this.visible()) {
-        untracked(() => this.loadPreview(mediaId));
-      }
+      this.mediaId();
+      this.clientPreviewUrl();
+      this.fallbackStage.set('thumbnail');
     });
   }
 
   onViewportVisible(): void {
     this.visible.set(true);
-    this.loadPreview(this.mediaId());
   }
 
-  private loadPreview(mediaId: string | null): void {
-    if (this.hasRequestedPreview) {
+  onImageError(): void {
+    if (this.clientPreviewUrl()) {
       return;
     }
-
-    if (!mediaId) {
-      this.failed.set(true);
+    if (this.fallbackStage() === 'thumbnail') {
+      this.fallbackStage.set('poster');
       return;
     }
-
-    this.hasRequestedPreview = true;
-    this.mediaService.getThumbnailUrl(mediaId)
-      .pipe(
-        catchError(() => this.mediaService.getPosterUrl(mediaId)),
-        catchError(() => {
-          this.failed.set(true);
-          return EMPTY;
-        }),
-        takeUntilDestroyed(this.destroyRef),
-      )
-      .subscribe((url) => {
-        this.previewUrl.set(url);
-      });
+    this.fallbackStage.set('failed');
   }
 }

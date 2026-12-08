@@ -92,6 +92,5 @@ function buildMedia(id: string, capturedAt: string) {
     poster_status: ProcessingStatus.NOT_APPLICABLE,
     ocr_text: null,
     is_favorited: false,
-    favorite_count: 0,
   };
 }

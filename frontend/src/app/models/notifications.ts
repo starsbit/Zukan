@@ -45,25 +45,4 @@ export interface NotificationRead {
   created_at: string;
 }
 
-export interface AppAnnouncementRead {
-  id: string;
-  version: string | null;
-  title: string;
-  message: string;
-  severity: AnnouncementSeverity;
-  starts_at: string | null;
-  ends_at: string | null;
-  is_active: boolean;
-  created_at: string;
-}
-
-export interface AppAnnouncementCreate {
-  version?: string | null;
-  title: string;
-  message: string;
-  severity?: AnnouncementSeverity;
-  starts_at?: string | null;
-  ends_at?: string | null;
-}
-
 export type NotificationListResponse = CursorPage<NotificationRead>;

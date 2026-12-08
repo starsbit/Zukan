@@ -34,6 +34,7 @@ def demo_mode(monkeypatch):
         ("POST", "/api/v1/auth/demo", False),
         ("POST", "/api/v1/auth/refresh", False),
         ("POST", "/api/v1/auth/logout/", False),
+        ("POST", "/api/v1/auth/media-session", False),
         ("POST", "/api/v1/auth/login", True),
         ("POST", "/api/v1/auth/setup", True),
         ("POST", "/api/v1/media", True),

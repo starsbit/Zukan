@@ -125,6 +125,5 @@ function buildMedia(id: string, capturedAt: string, isFavorited = false) {
     poster_status: ProcessingStatus.NOT_APPLICABLE,
     ocr_text: null,
     is_favorited: isFavorited,
-    favorite_count: isFavorited ? 1 : 0,
   };
 }

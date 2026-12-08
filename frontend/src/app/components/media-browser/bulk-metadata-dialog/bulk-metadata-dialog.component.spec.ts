@@ -94,8 +94,8 @@ describe('BulkMetadataDialogComponent', () => {
     fixture.detectChanges();
 
     expect(tagsClient.list).toHaveBeenCalledWith({ q: 'sa', page_size: 8 });
-    expect(mediaClient.getCharacterSuggestions).toHaveBeenCalledWith('Sab', 8, 'accessible');
-    expect(mediaClient.getSeriesSuggestions).toHaveBeenCalledWith('Fate', 8, 'accessible');
+    expect(mediaClient.getCharacterSuggestions).toHaveBeenCalledWith('Sab', 8);
+    expect(mediaClient.getSeriesSuggestions).toHaveBeenCalledWith('Fate', 8);
     expect(component.suggestionsFor('add_tags')).toEqual(['safe']);
     expect(component.suggestionsFor('add_character_names')).toEqual(['Saber']);
     expect(component.suggestionsFor('add_series_names')).toEqual(['Fate/stay night']);

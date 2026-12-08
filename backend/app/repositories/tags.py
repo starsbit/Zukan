@@ -8,7 +8,6 @@ from sqlalchemy.orm import selectinload
 from backend.app.models.auth import User
 from backend.app.models.media import Media
 from backend.app.models.tags import MediaTag, Tag
-from backend.app.schemas import MetadataListScope
 from backend.app.utils.pagination import apply_cursor_where_expr
 from backend.app.utils.search import (
     normalize_metadata_search,
@@ -56,7 +55,6 @@ class TagRepository:
         *,
         category: int | None,
         query: str | None,
-        scope: MetadataListScope,
     ):
         stmt = (
             select(
@@ -97,10 +95,9 @@ class TagRepository:
         *,
         category: int | None,
         query: str | None,
-        scope: MetadataListScope = MetadataListScope.ACCESSIBLE,
     ) -> int:
         base_stmt = self._base_accessible_tag_stmt(
-            user, category=category, query=query, scope=scope
+            user, category=category, query=query
         )
         return (
             await self.db.execute(select(func.count()).select_from(base_stmt.subquery()))
@@ -112,7 +109,6 @@ class TagRepository:
         *,
         category: int | None,
         query: str | None,
-        scope: MetadataListScope = MetadataListScope.ACCESSIBLE,
         sort_by: str = "media_count",
         sort_order: str = "desc",
         after_val: str | int | None = None,
@@ -120,7 +116,7 @@ class TagRepository:
         limit: int = 100,
     ) -> list[TagListRow]:
         subq = self._base_accessible_tag_stmt(
-            user, category=category, query=query, scope=scope
+            user, category=category, query=query
         ).subquery()
         stmt = select(subq.c.id, subq.c.name, subq.c.category, subq.c.media_count)
         sort_expr = subq.c.name if sort_by == "name" else subq.c.media_count
@@ -155,16 +151,13 @@ class TagRepository:
         *,
         category: int | None,
         query: str | None,
-        scope: MetadataListScope = MetadataListScope.ACCESSIBLE,
     ):
-        stmt = self._base_accessible_tag_stmt(user, category=category, query=query, scope=scope)
+        stmt = self._base_accessible_tag_stmt(user, category=category, query=query)
         rows = (await self.db.execute(stmt)).all()
-        if scope == MetadataListScope.OWNER:
-            return [
-                TagListRow(id=row.id, name=row.name, category=row.category, media_count=row.media_count)
-                for row in rows
-            ]
-        return _aggregate_accessible_tag_rows(rows)
+        return [
+            TagListRow(id=row.id, name=row.name, category=row.category, media_count=row.media_count)
+            for row in rows
+        ]
 
     async def count(self, base_stmt) -> int:
         return (await self.db.execute(select(func.count()).select_from(base_stmt.subquery()))).scalar_one()

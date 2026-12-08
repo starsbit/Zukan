@@ -140,9 +140,10 @@ describe('TrashComponent', () => {
         {
           provide: MediaService,
           useValue: {
-            getThumbnailUrl: () => of('blob:thumb'),
-            getPosterUrl: () => of('blob:poster'),
-            getFileUrl: () => of('blob:file'),
+            buildPreviewUrl: (id: string) => `/api/v1/media/${id}/preview`,
+            buildThumbnailUrl: (id: string) => `/api/v1/media/${id}/thumbnail`,
+            buildPosterUrl: (id: string) => `/api/v1/media/${id}/poster`,
+            buildFileUrl: (id: string) => `/api/v1/media/${id}/file`,
           },
         },
         { provide: AlbumStore, useValue: { items: () => [], loading: () => false, loaded: () => true, load: () => of([]), addMedia: () => of({ processed: 1, skipped: 0 }) } },

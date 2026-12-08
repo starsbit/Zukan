@@ -330,7 +330,15 @@ test.describe.serial('Gallery bulk actions', () => {
       });
     });
 
-    await page.route('**/api/v1/media/*/thumbnail', async (route) => {
+    await page.route('**/api/v1/media/*/preview*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'image/svg+xml',
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#4f7fbd"/></svg>',
+      });
+    });
+
+    await page.route('**/api/v1/media/*/thumbnail*', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'image/svg+xml',
@@ -423,7 +431,15 @@ test.describe.serial('Gallery bulk actions', () => {
       });
     });
 
-    await page.route('**/api/v1/media/*/thumbnail', async (route) => {
+    await page.route('**/api/v1/media/*/preview*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'image/svg+xml',
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#5f8f6f"/></svg>',
+      });
+    });
+
+    await page.route('**/api/v1/media/*/thumbnail*', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'image/svg+xml',

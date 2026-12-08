@@ -1,4 +1,4 @@
-import { catchError, forkJoin, map, Observable, of, switchMap } from 'rxjs';
+import { catchError, map, Observable, of } from 'rxjs';
 import { AlbumRead } from '../models/albums';
 import { MediaService } from '../services/media.service';
 import { AlbumsClientService } from '../services/web/albums-client.service';
@@ -82,23 +82,11 @@ export function resolveAlbumPreviewUrls(
   album: AlbumRead,
   deps: {
     albumsClient: Pick<AlbumsClientService, 'listMedia'>;
-    mediaService: Pick<MediaService, 'getThumbnailUrl'>;
+    mediaService: Pick<MediaService, 'buildThumbnailUrl'>;
   },
 ): Observable<string[]> {
   return resolveAlbumPreviewIds(album, deps.albumsClient).pipe(
-    switchMap((ids) => {
-      if (ids.length === 0) {
-        return of<string[]>([]);
-      }
-
-      return forkJoin(
-        ids.map((id) => deps.mediaService.getThumbnailUrl(id).pipe(
-          catchError(() => of<string | null>(null)),
-        )),
-      ).pipe(
-        map((urls) => urls.filter((url): url is string => !!url)),
-      );
-    }),
+    map((ids) => ids.map((id) => deps.mediaService.buildThumbnailUrl(id))),
   );
 }
 

@@ -40,7 +40,6 @@ function makeMedia(id: string) {
     poster_status: ProcessingStatus.NOT_APPLICABLE,
     ocr_text: null,
     is_favorited: false,
-    favorite_count: 0,
   };
 }
 
@@ -88,7 +87,15 @@ describe('MediaBrowserComponent album action', () => {
       imports: [MediaBrowserComponent],
       providers: [
         provideRouter([]),
-        { provide: MediaService, useValue: { getThumbnailUrl: () => of('blob:thumb'), getPosterUrl: () => of('blob:poster'), getFileUrl: () => of('blob:file') } },
+        {
+          provide: MediaService,
+          useValue: {
+            buildPreviewUrl: (id: string) => `/api/v1/media/${id}/preview`,
+            buildThumbnailUrl: (id: string) => `/api/v1/media/${id}/thumbnail`,
+            buildPosterUrl: (id: string) => `/api/v1/media/${id}/poster`,
+            buildFileUrl: (id: string) => `/api/v1/media/${id}/file`,
+          },
+        },
         { provide: AlbumStore, useValue: albumStore },
         { provide: MatDialog, useValue: dialog },
         { provide: MatSnackBar, useValue: snackBar },

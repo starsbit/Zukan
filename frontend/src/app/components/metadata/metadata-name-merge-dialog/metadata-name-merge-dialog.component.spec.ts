@@ -63,7 +63,6 @@ describe('MetadataNameMergeDialogComponent', () => {
       page_size: 8,
       sort_by: 'media_count',
       sort_order: 'desc',
-      scope: 'owner',
     });
 
     component.targetQuery.setValue('saber_alter');

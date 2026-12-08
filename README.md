@@ -213,6 +213,8 @@ Everything else is configured through the **Admin → App Config** panel after l
 - Upload and auth rate limits
 - Thumbnail size and trash purge interval
 
+For production Nginx media offload (`X-Accel-Redirect`), mount the library read-only at `/library` in the `frontend` Nginx container and set `X_ACCEL_REDIRECT_ENABLED=true` on the `api` service (with optional `X_ACCEL_REDIRECT_PREFIX=/internal-library`).
+
 ---
 
 ## Development

@@ -62,7 +62,7 @@ test.describe.serial('API key management', () => {
 
     await expect(dialog.getByText('This key is only shown once')).toBeVisible();
     await expect(dialog.getByRole('button', { name: 'Copy API key' })).toBeVisible();
-    await expect(dialog.getByText('Active')).toBeVisible();
+    await expect(dialog.getByText('Status: Active')).toBeVisible();
   });
 
   test('regenerate API key - a new distinct key is returned', async ({ page }) => {
@@ -110,7 +110,7 @@ test.describe.serial('API key management', () => {
 
     const dialog = page.locator('mat-dialog-container');
 
-    await expect(dialog.getByText('Active')).toBeVisible({ timeout: 10000 });
+    await expect(dialog.getByText('Status: Active')).toBeVisible({ timeout: 10000 });
     await expect(dialog.locator('code')).toHaveCount(0);
 
     await closeAccountSettings(page);
@@ -120,7 +120,7 @@ test.describe.serial('API key management', () => {
 
     await openAccountSettings(page);
 
-    await expect(dialog.getByText('Active')).toBeVisible({ timeout: 10000 });
+    await expect(dialog.getByText('Status: Active')).toBeVisible({ timeout: 10000 });
     await expect(dialog.getByRole('button', { name: 'Regenerate Key' })).toBeVisible({ timeout: 10000 });
   });
 });

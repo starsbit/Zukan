@@ -39,7 +39,7 @@ STEPS: tuple[str, ...] = (
     "DELETE FROM import_batches",
     "DELETE FROM storage_migrations",
     """UPDATE users SET username = 'demo', email = 'demo@localhost', hashed_password = '!demo',
-    show_nsfw = false, show_sensitive = false, avatar_media_id = NULL, last_seen_announcement_id = NULL""",
+    show_nsfw = false, show_sensitive = false, avatar_media_id = NULL""",
     "UPDATE library_storage SET ingest_interval_seconds = 0, last_scan = NULL, last_ingest = NULL",
 )
 

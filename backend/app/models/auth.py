@@ -48,11 +48,6 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
-    last_seen_announcement_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("app_announcements.id", ondelete="SET NULL"),
-        nullable=True,
-    )
     avatar_media_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("media.id", ondelete="SET NULL"),

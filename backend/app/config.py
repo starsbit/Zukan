@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     ingest_dir: str = "ingest"
     library_paths_relative: bool = False
     library_root_identity: str | None = None
+    x_accel_redirect_enabled: bool = False
+    x_accel_redirect_prefix: str = "/internal-library"
     tagger_backend: str = "wd_v3"
     tagger_model_repo: str = "SmilingWolf/wd-vit-tagger-v3"
     tagger_pixai_model_repo: str = "HentaiSL/pixai-tagger-v1.0-onnx-1008-672-336-ft"

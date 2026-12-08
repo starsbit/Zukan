@@ -34,16 +34,15 @@ async def test_list_tags_returns_cursor_page(fake_db):
     with patch('backend.app.services.tags.TagRepository') as repo_cls:
         repo_cls.return_value.count_accessible = AsyncMock(return_value=3)
         repo_cls.return_value.list_accessible_page = AsyncMock(return_value=[t1, t2, t3])
-        page = await service.list_tags(user, page_size=2, category=None, scope='owner')
+        page = await service.list_tags(user, page_size=2, category=None)
     assert page.total == 3
     assert page.has_more is True
     assert len(page.items) == 2
-    repo_cls.return_value.count_accessible.assert_awaited_once_with(user=user, category=None, query=None, scope='owner')
+    repo_cls.return_value.count_accessible.assert_awaited_once_with(user=user, category=None, query=None)
     repo_cls.return_value.list_accessible_page.assert_awaited_once_with(
         user=user,
         category=None,
         query=None,
-        scope='owner',
         sort_by='media_count',
         sort_order='desc',
         after_val=None,

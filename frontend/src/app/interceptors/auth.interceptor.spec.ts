@@ -75,6 +75,27 @@ describe('authInterceptor', () => {
     req.flush(mockTokens);
   });
 
+  it('attaches Authorization header to /api/v1/auth/media-session and retries on 401', () => {
+    authStore.setTokens({ access_token: 'expired-at', refresh_token: 'valid-rt', token_type: 'bearer' }, false);
+    const results: unknown[] = [];
+
+    http.post('/api/v1/auth/media-session', {}).subscribe(r => results.push(r));
+
+    const original = httpMock.expectOne('/api/v1/auth/media-session');
+    expect(original.request.headers.get('Authorization')).toBe('Bearer expired-at');
+    original.flush({ code: 'not_authenticated' }, { status: 401, statusText: 'Unauthorized' });
+
+    const refresh = httpMock.expectOne('/api/v1/auth/refresh');
+    expect(refresh.request.body).toEqual({ refresh_token: 'valid-rt' });
+    refresh.flush(mockTokens);
+
+    const retry = httpMock.expectOne('/api/v1/auth/media-session');
+    expect(retry.request.headers.get('Authorization')).toBe('Bearer new-at');
+    retry.flush({ expires_in: 900 });
+
+    expect(results).toEqual([{ expires_in: 900 }]);
+  });
+
   it('on 401, refreshes token and retries original request', () => {
     authStore.setTokens({ access_token: 'expired-at', refresh_token: 'valid-rt', token_type: 'bearer' }, false);
     const results: unknown[] = [];

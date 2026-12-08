@@ -10,12 +10,14 @@ import pytest
 from fastapi import UploadFile
 from starlette.datastructures import Headers
 
+from backend.app.config import settings
 from backend.app.models.media import MediaType
 from backend.app.utils.storage import (
     delete_file,
     delete_media_files,
     ffmpeg_available,
     poster_path,
+    preview_path,
     save_bytes,
     save_upload,
     shard_path,
@@ -24,11 +26,17 @@ from backend.app.utils.storage import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _reset_relative_library_paths(monkeypatch):
+    monkeypatch.setattr(settings, "library_paths_relative", False)
+
+
 def test_shard_thumbnail_poster_paths_have_expected_suffixes():
     fid = uuid.uuid4()
     assert shard_path(fid, ".jpg").name.endswith(".jpg")
     assert thumbnail_path(fid).name.endswith("_thumb.webp")
-    assert poster_path(fid).name.endswith("_poster.png")
+    assert poster_path(fid).name.endswith("_poster.webp")
+    assert preview_path(fid).name.endswith("_preview.webp")
 
 
 @pytest.mark.asyncio
@@ -177,7 +185,7 @@ async def test_save_bytes_rejects_unsupported_when_detection_fails(tmp_path):
         config_module.settings.storage_dir = old
 
 
-def test_delete_media_files_and_delete_file(tmp_path):
+def test_delete_media_files_and_delete_file(tmp_path, monkeypatch):
     f = tmp_path / "abc.txt"
     f.write_text("x")
     delete_media_files(str(f))
@@ -189,17 +197,46 @@ def test_delete_media_files_and_delete_file(tmp_path):
     media.write_text("x")
     thumb = tmp_path / f"{uid}_thumb.webp"
     thumb.write_text("x")
-    post = tmp_path / f"{uid}_poster.png"
+    post = tmp_path / f"{uid}_poster.webp"
     post.write_text("x")
+    legacy_post = tmp_path / f"{uid}_poster.png"
+    legacy_post.write_text("x")
+    prev = tmp_path / f"{uid}_preview.webp"
+    prev.write_text("x")
 
-    from backend.app import config as config_module
-    old = config_module.settings.storage_dir
-    config_module.settings.storage_dir = tmp_path
-    try:
-        delete_file(str(media))
-        assert not media.exists()
-    finally:
-        config_module.settings.storage_dir = old
+    monkeypatch.setattr(settings, "storage_dir", tmp_path)
+    monkeypatch.setattr(settings, "library_paths_relative", False)
+    delete_file(str(media))
+    assert not media.exists()
+    assert not thumb.exists()
+    assert not post.exists()
+    assert not legacy_post.exists()
+    assert not prev.exists()
+
+
+@pytest.mark.parametrize("relative_mode", [False, True])
+def test_delete_file_removes_sharded_assets_and_legacy_png_poster(
+    tmp_path, monkeypatch, relative_mode
+):
+    from backend.app.utils.library_paths import stored_path
+
+    monkeypatch.setattr(settings, "storage_dir", tmp_path)
+    monkeypatch.setattr(settings, "library_paths_relative", relative_mode)
+
+    uid = uuid.uuid4()
+    media = shard_path(uid, ".mp4")
+    thumb = thumbnail_path(uid)
+    post_webp = poster_path(uid)
+    post_png = post_webp.with_suffix(".png")
+    prev = preview_path(uid)
+
+    for path in (media, thumb, post_webp, post_png, prev):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x")
+
+    delete_file(stored_path(media))
+    for path in (media, thumb, post_webp, post_png, prev):
+        assert not path.exists()
 
 
 def test_zip_media_handles_duplicates_and_missing_files(tmp_path):

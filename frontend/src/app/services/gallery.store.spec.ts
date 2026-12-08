@@ -33,7 +33,6 @@ function makeMedia(id: string, captured_at = '2026-03-28T12:00:00Z'): MediaRead 
     poster_status: ProcessingStatus.NOT_APPLICABLE,
     ocr_text: null,
     is_favorited: false,
-    favorite_count: 0,
   };
 }
 
@@ -366,17 +365,16 @@ describe('GalleryStore', () => {
 
       expect(results[0]?.is_favorited).toBe(true);
       expect(store.items()[0].is_favorited).toBe(true);
-      expect(store.items()[0].favorite_count).toBe(1);
     });
 
     it('removes media that no longer matches an active favorites filter', () => {
       store.setParams({ favorited: true });
       store.load().subscribe();
       http.expectOne(r => r.url === '/api/v1/media/search').flush(makePage([
-        { ...makeMedia('m1'), is_favorited: true, favorite_count: 1 },
+        { ...makeMedia('m1'), is_favorited: true },
       ], false, null, 1));
 
-      store.toggleFavorite({ ...makeMedia('m1'), is_favorited: true, favorite_count: 1 }).subscribe();
+      store.toggleFavorite({ ...makeMedia('m1'), is_favorited: true }).subscribe();
 
       const req = http.expectOne('/api/v1/media');
       expect(req.request.body).toEqual({ media_ids: ['m1'], favorited: false });

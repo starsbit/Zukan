@@ -58,5 +58,5 @@ async def test_list_accessible_matches_tag_query_on_token_boundaries(db_session,
     await repo.set_media_tag_links(aru_media, [('Aru (Blue Archive)', 4, 0.9)])
     await repo.set_media_tag_links(koharu_media, [('Koharu (Blue Archive)', 4, 0.9)])
     await db_session.flush()
-    rows = await repo.list_accessible(viewer, category=None, query='Aru (Blue Archive)', scope='owner')
+    rows = await repo.list_accessible(viewer, category=None, query='Aru (Blue Archive)')
     assert [row.name for row in rows] == ['Aru (Blue Archive)']

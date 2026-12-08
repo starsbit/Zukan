@@ -85,7 +85,6 @@ export class TagMergeDialogComponent {
           page_size: 8,
           sort_by: 'media_count',
           sort_order: 'desc',
-          scope: 'owner',
         });
       }),
     ).subscribe({

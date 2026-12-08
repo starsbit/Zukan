@@ -86,6 +86,10 @@ export class AlbumCardComponent {
     this.deleteRequested.emit(this.album());
   }
 
+  onPreviewError(failedUrl: string): void {
+    this.previewUrls.update((urls) => urls.filter((url) => url !== failedUrl));
+  }
+
   private loadPreviewUrls(): void {
     if (this.hasRequestedPreviews) {
       return;

@@ -262,7 +262,15 @@ test.describe.serial('Albums CRUD', () => {
       });
     });
 
-    await page.route('**/api/v1/media/*/thumbnail', async (route) => {
+    await page.route('**/api/v1/media/*/preview*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'image/svg+xml',
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#5a8fc2"/></svg>',
+      });
+    });
+
+    await page.route('**/api/v1/media/*/thumbnail*', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'image/svg+xml',
@@ -300,7 +308,15 @@ test.describe.serial('Albums CRUD', () => {
   });
 
   test('album detail page shows the added media', async ({ page }) => {
-    await page.route('**/api/v1/media/*/thumbnail', async (route) => {
+    await page.route('**/api/v1/media/*/preview*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'image/svg+xml',
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#5a8fc2"/></svg>',
+      });
+    });
+
+    await page.route('**/api/v1/media/*/thumbnail*', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'image/svg+xml',

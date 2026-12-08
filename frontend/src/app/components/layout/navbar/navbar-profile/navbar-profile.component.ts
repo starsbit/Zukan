@@ -1,12 +1,10 @@
-import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
-import { toObservable, toSignal } from '@angular/core/rxjs-interop';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, signal } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
 import { MatDividerModule } from '@angular/material/divider';
 import { MatDialog, MatDialogModule } from '@angular/material/dialog';
 import { MatIconModule } from '@angular/material/icon';
 import { MatMenuModule } from '@angular/material/menu';
 import { RouterLink } from '@angular/router';
-import { catchError, of, switchMap } from 'rxjs';
 import { AuthService } from '../../../../services/auth.service';
 import { DemoModeService } from '../../../../services/demo-mode.service';
 import { MediaService } from '../../../../services/media.service';
@@ -42,14 +40,25 @@ export class NavbarProfileComponent {
     return username ? username.charAt(0).toUpperCase() : '?';
   });
 
-  readonly avatarUrl = toSignal(
-    toObservable(this.userStore.avatarMediaId).pipe(
-      switchMap(id =>
-        id ? this.mediaService.getAvatarUrl(id).pipe(catchError(() => of(null))) : of(null),
-      ),
-    ),
-    { initialValue: null },
-  );
+  private readonly avatarFailed = signal(false);
+  readonly avatarUrl = computed(() => {
+    const id = this.userStore.avatarMediaId();
+    if (!id || this.avatarFailed()) {
+      return null;
+    }
+    return this.mediaService.buildThumbnailUrl(id);
+  });
+
+  constructor() {
+    effect(() => {
+      this.userStore.avatarMediaId();
+      this.avatarFailed.set(false);
+    });
+  }
+
+  onAvatarError(): void {
+    this.avatarFailed.set(true);
+  }
 
   signOut(): void {
     this.authService.logout().subscribe({

@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from backend.app.models.relations import MediaEntity, MediaEntityType, MediaExternalRef, OwnedEntity
 from backend.app.repositories.relations import MediaEntityRepository, MediaExternalRefRepository, OwnedEntityRepository
-from backend.app.schemas import EntityCreate, MetadataListScope
+from backend.app.schemas import EntityCreate
 
 @pytest.mark.asyncio
 async def test_media_entity_repository_queries(db_session, make_user, make_media):
@@ -50,8 +50,8 @@ async def test_media_entity_queries_support_fuzzy_matching(db_session, make_user
     await repo.add_media_entities(media, entity_type=MediaEntityType.character, names=['nero_claudius_(fate/extra)'], source='manual')
     await repo.add_media_entities(media, entity_type=MediaEntityType.series, names=['fate/stay_night'], source='manual')
     char_suggestions = await repo.list_character_suggestions(user=viewer, query='fate extra', limit=10)
-    char_rows = await repo.list_entity_names(user=viewer, entity_type=MediaEntityType.character, query='claudius', scope=MetadataListScope.OWNER)
-    series_rows = await repo.list_entity_names(user=viewer, entity_type=MediaEntityType.series, query='stay night', scope=MetadataListScope.OWNER)
+    char_rows = await repo.list_entity_names(user=viewer, entity_type=MediaEntityType.character, query='claudius')
+    series_rows = await repo.list_entity_names(user=viewer, entity_type=MediaEntityType.series, query='stay night')
     assert [item['name'] for item in char_suggestions] == ['nero_claudius_(fate/extra)']
     assert [(row.name, row.media_count) for row in char_rows] == [('nero_claudius_(fate/extra)', 1)]
     assert [(row.name, row.media_count) for row in series_rows] == [('fate/stay_night', 1)]
@@ -65,7 +65,7 @@ async def test_entity_suggestions_match_name_on_token_boundaries(db_session, mak
     await repo.add_media_entities(aru, entity_type=MediaEntityType.character, names=['Aru (Blue Archive)'], source='manual')
     await repo.add_media_entities(koharu, entity_type=MediaEntityType.character, names=['Koharu (Blue Archive)'], source='manual')
     suggestions = await repo.list_character_suggestions(user=viewer, query='Aru (Blue Archive)', limit=10)
-    rows = await repo.list_entity_names(user=viewer, entity_type=MediaEntityType.character, query='Aru (Blue Archive)', scope=MetadataListScope.OWNER)
+    rows = await repo.list_entity_names(user=viewer, entity_type=MediaEntityType.character, query='Aru (Blue Archive)')
     assert [item['name'] for item in suggestions] == ['Aru (Blue Archive)']
     assert [(row.name, row.media_count) for row in rows] == [('Aru (Blue Archive)', 1)]
 

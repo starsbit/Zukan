@@ -257,14 +257,6 @@ describe('MediaClientService', () => {
     req.flush([{ name: 'Fate/stay night', media_count: 9 }]);
   });
 
-  it('getSeriesSuggestions passes scope when provided', () => {
-    service.getSeriesSuggestions('fate', 5, 'owner').subscribe();
-
-    const req = http.expectOne(r => r.url === '/api/v1/media/series-suggestions');
-    expect(req.request.params.get('scope')).toBe('owner');
-    req.flush([{ name: 'Fate/stay night', media_count: 9 }]);
-  });
-
   it('update sends PATCH /api/v1/media/{id} with body', () => {
     const body = {
       tags: ['Saber Alter'],
@@ -429,16 +421,6 @@ describe('MediaClientService', () => {
     req.flush(mock);
   });
 
-  it('getCharacterSuggestions passes scope when provided', () => {
-    const mock = [{ name: 'Saber', media_count: 5 }];
-
-    service.getCharacterSuggestions('Sab', 20, 'owner').subscribe(res => expect(res).toEqual(mock));
-
-    const req = http.expectOne(r => r.url === '/api/v1/media/character-suggestions');
-    expect(req.request.params.get('scope')).toBe('owner');
-    req.flush(mock);
-  });
-
   it('download sends POST /api/v1/media/download and returns blob', () => {
     const body = { media_ids: ['m1'] };
     const blob = new Blob(['data'], { type: 'application/zip' });
@@ -447,36 +429,6 @@ describe('MediaClientService', () => {
 
     const req = http.expectOne('/api/v1/media/download');
     expect(req.request.method).toBe('POST');
-    req.flush(blob);
-  });
-
-  it('getThumbnail sends GET /api/v1/media/{id}/thumbnail', () => {
-    const blob = new Blob(['img'], { type: 'image/webp' });
-
-    service.getThumbnail('m1').subscribe(res => expect(res).toBeInstanceOf(Blob));
-
-    const req = http.expectOne('/api/v1/media/m1/thumbnail');
-    expect(req.request.method).toBe('GET');
-    req.flush(blob);
-  });
-
-  it('getFile sends GET /api/v1/media/{id}/file', () => {
-    const blob = new Blob(['data'], { type: 'image/webp' });
-
-    service.getFile('m1').subscribe(res => expect(res).toBeInstanceOf(Blob));
-
-    const req = http.expectOne('/api/v1/media/m1/file');
-    expect(req.request.method).toBe('GET');
-    req.flush(blob);
-  });
-
-  it('getPoster sends GET /api/v1/media/{id}/poster', () => {
-    const blob = new Blob(['data'], { type: 'image/png' });
-
-    service.getPoster('m1').subscribe(res => expect(res).toBeInstanceOf(Blob));
-
-    const req = http.expectOne('/api/v1/media/m1/poster');
-    expect(req.request.method).toBe('GET');
     req.flush(blob);
   });
 

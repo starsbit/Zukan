@@ -33,7 +33,6 @@ function makeMedia(id: string, overrides: Record<string, unknown> = {}) {
     poster_status: ProcessingStatus.NOT_APPLICABLE,
     ocr_text: null,
     is_favorited: false,
-    favorite_count: 0,
     ...overrides,
   };
 }
@@ -91,24 +90,11 @@ describe('MediaService', () => {
   });
 
   describe('purge()', () => {
-    it('sends DELETE /api/v1/media/{id}/purge and evicts cached blob URLs', () => {
-      vi.spyOn(URL, 'createObjectURL')
-        .mockReturnValueOnce('blob:thumb-m1')
-        .mockReturnValueOnce('blob:file-m1');
-      const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
-
-      service.getThumbnailUrl('m1').subscribe();
-      http.expectOne('/api/v1/media/m1/thumbnail').flush(new Blob(['thumb']));
-      service.getCachedFileUrl('m1').subscribe();
-      http.expectOne('/api/v1/media/m1/file').flush(new Blob(['file']));
-
+    it('sends DELETE /api/v1/media/{id}/purge', () => {
       service.purge('m1').subscribe();
       const req = http.expectOne('/api/v1/media/m1/purge');
       expect(req.request.method).toBe('DELETE');
       req.flush(null, { status: 204, statusText: 'No Content' });
-
-      expect(revoke).toHaveBeenCalledWith('blob:thumb-m1');
-      expect(revoke).toHaveBeenCalledWith('blob:file-m1');
     });
   });
 
@@ -134,25 +120,12 @@ describe('MediaService', () => {
   });
 
   describe('batchPurge()', () => {
-    it('sends POST /api/v1/media/actions/purge and evicts cached file URLs', () => {
-      vi.spyOn(URL, 'createObjectURL')
-        .mockReturnValueOnce('blob:file-m1')
-        .mockReturnValueOnce('blob:file-m2');
-      const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
-
-      service.getCachedFileUrl('m1').subscribe();
-      http.expectOne('/api/v1/media/m1/file').flush(new Blob(['img1']));
-      service.getCachedFileUrl('m2').subscribe();
-      http.expectOne('/api/v1/media/m2/file').flush(new Blob(['img2']));
-
+    it('sends POST /api/v1/media/actions/purge', () => {
       service.batchPurge(['m1', 'm2']).subscribe();
       const req = http.expectOne('/api/v1/media/actions/purge');
       expect(req.request.method).toBe('POST');
       expect(req.request.body).toEqual({ media_ids: ['m1', 'm2'] });
       req.flush({ processed: 2, skipped: 0 });
-
-      expect(revoke).toHaveBeenCalledWith('blob:file-m1');
-      expect(revoke).toHaveBeenCalledWith('blob:file-m2');
     });
   });
 
@@ -184,197 +157,19 @@ describe('MediaService', () => {
     });
   });
 
-  describe('getAvatarUrl()', () => {
-    it('keeps the avatar URL out of the thumbnail cache and reuses it', () => {
-      const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:http://localhost/avatar');
+  describe('asset URL builders', () => {
+    it('builds unversioned and versioned preview, file, thumbnail, and poster URLs', () => {
+      expect(service.buildPreviewUrl('m1')).toBe('/api/v1/media/m1/preview');
+      expect(service.buildPreviewUrl('m1', 3)).toBe('/api/v1/media/m1/preview?v=3');
 
-      let first: string | undefined;
-      service.getAvatarUrl('m1').subscribe(url => (first = url));
-      http.expectOne('/api/v1/media/m1/thumbnail').flush(new Blob(['img'], { type: 'image/jpeg' }));
-      expect(first).toBe('blob:http://localhost/avatar');
+      expect(service.buildFileUrl('m1')).toBe('/api/v1/media/m1/file');
+      expect(service.buildFileUrl('m1', 4)).toBe('/api/v1/media/m1/file?v=4');
 
-      let second: string | undefined;
-      service.getAvatarUrl('m1').subscribe(url => (second = url));
-      http.expectNone('/api/v1/media/m1/thumbnail');
-      expect(second).toBe('blob:http://localhost/avatar');
+      expect(service.buildThumbnailUrl('m1')).toBe('/api/v1/media/m1/thumbnail');
+      expect(service.buildThumbnailUrl('m1', 2)).toBe('/api/v1/media/m1/thumbnail?v=2');
 
-      // A gallery thumbnail for the same media gets its own URL.
-      create.mockReturnValue('blob:http://localhost/thumb');
-      let thumb: string | undefined;
-      service.getThumbnailUrl('m1').subscribe(url => (thumb = url));
-      http.expectOne('/api/v1/media/m1/thumbnail').flush(new Blob(['img'], { type: 'image/jpeg' }));
-      expect(thumb).toBe('blob:http://localhost/thumb');
-    });
-
-    it('revokes the previous avatar URL when the avatar changes', () => {
-      vi.spyOn(URL, 'createObjectURL')
-        .mockReturnValueOnce('blob:http://localhost/a1')
-        .mockReturnValueOnce('blob:http://localhost/a2');
-      const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
-
-      service.getAvatarUrl('m1').subscribe();
-      http.expectOne('/api/v1/media/m1/thumbnail').flush(new Blob(['img']));
-      expect(revoke).not.toHaveBeenCalled();
-
-      service.getAvatarUrl('m2').subscribe();
-      http.expectOne('/api/v1/media/m2/thumbnail').flush(new Blob(['img']));
-      expect(revoke).toHaveBeenCalledWith('blob:http://localhost/a1');
-    });
-  });
-
-  describe('getThumbnailUrl()', () => {
-    it('fetches blob and returns object URL', () => {
-      const mockUrl = 'blob:http://localhost/thumb1';
-      vi.spyOn(URL, 'createObjectURL').mockReturnValue(mockUrl);
-
-      let result: string | undefined;
-      service.getThumbnailUrl('m1').subscribe(url => (result = url));
-      http.expectOne('/api/v1/media/m1/thumbnail')
-        .flush(new Blob(['img'], { type: 'image/jpeg' }));
-
-      expect(result).toBe(mockUrl);
-    });
-
-    it('returns cached URL on second call without HTTP request', () => {
-      const mockUrl = 'blob:http://localhost/thumb1';
-      vi.spyOn(URL, 'createObjectURL').mockReturnValue(mockUrl);
-
-      service.getThumbnailUrl('m1').subscribe();
-      http.expectOne('/api/v1/media/m1/thumbnail')
-        .flush(new Blob(['img'], { type: 'image/jpeg' }));
-
-      let result: string | undefined;
-      service.getThumbnailUrl('m1').subscribe(url => (result = url));
-      http.expectNone('/api/v1/media/m1/thumbnail');
-      expect(result).toBe(mockUrl);
-    });
-
-    it('deduplicates concurrent thumbnail requests for the same media id', () => {
-      vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:http://localhost/thumb1');
-
-      let first: string | undefined;
-      let second: string | undefined;
-
-      service.getThumbnailUrl('m1').subscribe((url) => (first = url));
-      service.getThumbnailUrl('m1').subscribe((url) => (second = url));
-
-      const requests = http.match('/api/v1/media/m1/thumbnail');
-      expect(requests).toHaveLength(1);
-
-      requests[0].flush(new Blob(['img'], { type: 'image/jpeg' }));
-
-      expect(first).toBe('blob:http://localhost/thumb1');
-      expect(second).toBe('blob:http://localhost/thumb1');
-    });
-  });
-
-  describe('getPosterUrl()', () => {
-    it('fetches blob and returns object URL', () => {
-      const mockUrl = 'blob:http://localhost/poster1';
-      vi.spyOn(URL, 'createObjectURL').mockReturnValue(mockUrl);
-
-      let result: string | undefined;
-      service.getPosterUrl('m1').subscribe(url => (result = url));
-      http.expectOne('/api/v1/media/m1/poster')
-        .flush(new Blob(['img'], { type: 'image/jpeg' }));
-
-      expect(result).toBe(mockUrl);
-    });
-  });
-
-  describe('getCachedFileUrl()', () => {
-    it('caches file blob URLs and deduplicates concurrent requests', () => {
-      vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:http://localhost/file-m1');
-
-      let first: string | undefined;
-      let second: string | undefined;
-      service.getCachedFileUrl('m1').subscribe((url) => (first = url));
-      service.getCachedFileUrl('m1').subscribe((url) => (second = url));
-
-      const requests = http.match('/api/v1/media/m1/file');
-      expect(requests).toHaveLength(1);
-      requests[0].flush(new Blob(['data'], { type: 'image/jpeg' }));
-
-      expect(first).toBe('blob:http://localhost/file-m1');
-      expect(second).toBe('blob:http://localhost/file-m1');
-
-      let cached: string | undefined;
-      service.getCachedFileUrl('m1').subscribe((url) => (cached = url));
-      http.expectNone('/api/v1/media/m1/file');
-      expect(cached).toBe('blob:http://localhost/file-m1');
-    });
-
-    it('evicts the least-recently-used file URL beyond 120 entries and revokes on destroy', () => {
-      let seq = 0;
-      vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:file-${++seq}`);
-      const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
-
-      for (let i = 1; i <= 121; i += 1) {
-        service.getCachedFileUrl(`m${i}`).subscribe();
-        http.expectOne(`/api/v1/media/m${i}/file`).flush(new Blob(['data']));
-      }
-
-      expect(revoke).toHaveBeenCalledTimes(1);
-      expect(revoke).toHaveBeenCalledWith('blob:file-1');
-
-      service.ngOnDestroy();
-      expect(revoke).toHaveBeenCalledTimes(121);
-    });
-
-    it('keeps pinned cached file URLs alive across >120 overflow until released', () => {
-      let seq = 0;
-      vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:file-${++seq}`);
-      const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
-
-      let pinnedUrl: string | undefined;
-      service.getCachedFileUrl('m1').subscribe((url) => (pinnedUrl = url));
-      http.expectOne('/api/v1/media/m1/file').flush(new Blob(['data']));
-      expect(pinnedUrl).toBe('blob:file-1');
-      service.retainCachedFileUrl(pinnedUrl!);
-
-      for (let i = 2; i <= 122; i += 1) {
-        service.getCachedFileUrl(`m${i}`).subscribe();
-        http.expectOne(`/api/v1/media/m${i}/file`).flush(new Blob(['data']));
-      }
-
-      expect(revoke).toHaveBeenCalledTimes(1);
-      expect(revoke).toHaveBeenCalledWith('blob:file-2');
-      expect(revoke).not.toHaveBeenCalledWith('blob:file-1');
-
-      service.releaseCachedFileUrl('blob:file-1');
-      expect(revoke).toHaveBeenCalledWith('blob:file-1');
-    });
-
-    it('invalidateCachedFileUrl evicts the cached entry and triggers a fresh fetch next time', () => {
-      vi.spyOn(URL, 'createObjectURL')
-        .mockReturnValueOnce('blob:file-old')
-        .mockReturnValueOnce('blob:file-new');
-      const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
-
-      service.getCachedFileUrl('m1').subscribe();
-      http.expectOne('/api/v1/media/m1/file').flush(new Blob(['old']));
-
-      service.invalidateCachedFileUrl('m1');
-      expect(revoke).toHaveBeenCalledWith('blob:file-old');
-
-      let refreshedUrl: string | undefined;
-      service.getCachedFileUrl('m1').subscribe((url) => (refreshedUrl = url));
-      http.expectOne('/api/v1/media/m1/file').flush(new Blob(['new']));
-      expect(refreshedUrl).toBe('blob:file-new');
-    });
-  });
-
-  describe('getFileUrl()', () => {
-    it('fetches blob and returns a new object URL each call', () => {
-      vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:file-url');
-
-      service.getFileUrl('m1').subscribe();
-      http.expectOne('/api/v1/media/m1/file')
-        .flush(new Blob(['data'], { type: 'image/jpeg' }));
-
-      service.getFileUrl('m1').subscribe();
-      http.expectOne('/api/v1/media/m1/file')
-        .flush(new Blob(['data'], { type: 'image/jpeg' }));
+      expect(service.buildPosterUrl('m1')).toBe('/api/v1/media/m1/poster');
+      expect(service.buildPosterUrl('m1', 5)).toBe('/api/v1/media/m1/poster?v=5');
     });
   });
 

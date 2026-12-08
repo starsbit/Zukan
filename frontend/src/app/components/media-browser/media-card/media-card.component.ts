@@ -9,18 +9,18 @@ import {
   input,
   output,
   signal,
-  untracked,
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { MatButtonModule } from '@angular/material/button';
 import { MatIconModule } from '@angular/material/icon';
 import { MatTooltipModule } from '@angular/material/tooltip';
-import { Observable } from 'rxjs';
 import { MediaRead, MediaType, ProcessingStatus, TaggingStatus } from '../../../models/media';
+import { AuthService } from '../../../services/auth.service';
 import { BadgeVisibilityService } from '../../../services/badge-visibility.service';
 import { MediaService } from '../../../services/media.service';
 import { ViewportVisibilityService } from '../../../services/viewport-visibility.service';
+import { AuthStore } from '../../../services/web/auth.store';
 import { populateMediaDragData } from '../../../utils/media-drag.utils';
 
 @Component({
@@ -47,21 +47,22 @@ export class MediaCardComponent {
   private readonly host = viewChild.required<ElementRef<HTMLElement>>('card');
   private readonly videoPreview = viewChild<ElementRef<HTMLVideoElement>>('videoPreview');
   private readonly mediaService = inject(MediaService);
+  private readonly authService = inject(AuthService, { optional: true });
+  private readonly authStore = inject(AuthStore, { optional: true });
   private readonly badgeVisibility = inject(BadgeVisibilityService);
   private readonly viewportVisibility = inject(ViewportVisibilityService);
 
-  readonly previewUrl = signal<string | null>(null);
-  readonly originalUrl = signal<string | null>(null);
-  readonly loading = signal(false);
   readonly hovered = signal(false);
   readonly focused = signal(false);
   readonly visible = signal(false);
+  readonly imageLoaded = signal(false);
   readonly failed = signal(false);
+  private readonly retryToken = signal(0);
 
   readonly aspectRatio = computed(() => {
     const media = this.media();
-    const width = media.metadata.width ?? 1;
-    const height = media.metadata.height ?? 1;
+    const width = media.preview_width ?? media.metadata.width ?? 1;
+    const height = media.preview_height ?? media.metadata.height ?? 1;
     return Math.max(width, 1) / Math.max(height, 1);
   });
 
@@ -103,38 +104,70 @@ export class MediaCardComponent {
     () => this.media().client_is_optimistic === true && this.isProcessing(),
   );
 
-  readonly displayUrl = computed(() => {
-    if (this.media().client_preview_url) {
-      return this.media().client_preview_url;
+  readonly previewUrl = computed(() => {
+    const media = this.media();
+    if (media.client_preview_url) {
+      return media.client_preview_url;
     }
 
-    if (this.hovered() && this.originalUrl()) {
-      return this.originalUrl();
+    if (!this.visible() || media.id.startsWith('optimistic:') || this.failed()) {
+      return null;
     }
+
+    return this.withRetryToken(this.mediaService.buildPreviewUrl(media.id, media.version));
+  });
+
+  readonly videoUrl = computed(() => {
+    const media = this.media();
+    if (
+      !this.visible() ||
+      !this.hovered() ||
+      media.media_type !== MediaType.VIDEO ||
+      media.id.startsWith('optimistic:') ||
+      this.failed()
+    ) {
+      return null;
+    }
+
+    return this.withRetryToken(this.mediaService.buildFileUrl(media.id, media.version));
+  });
+
+  readonly displayUrl = computed(() => {
+    const media = this.media();
+    if (this.failed()) {
+      return null;
+    }
+
+    if (media.client_preview_url) {
+      return media.client_preview_url;
+    }
+
+    if (!this.visible() || media.id.startsWith('optimistic:')) {
+      return null;
+    }
+
+    if (this.hovered() && media.media_type === MediaType.GIF) {
+      return this.withRetryToken(this.mediaService.buildFileUrl(media.id, media.version));
+    }
+
     return this.previewUrl();
   });
 
-  readonly showVideoPreview = computed(
-    () =>
-      this.media().media_type === MediaType.VIDEO && this.hovered() && !!this.originalUrl(),
-  );
+  readonly showVideoPreview = computed(() => !!this.videoUrl());
   readonly showSelectionControl = computed(
     () => this.selectable() && (this.selectionMode() || this.hovered()),
   );
   readonly isFavorited = computed(() => this.media().is_favorited);
-  readonly favoriteCount = computed(() => this.media().favorite_count ?? 0);
   readonly showFavoriteOverlay = computed(
     () => this.showFavorite() && (this.hovered() || this.focused()),
   );
+  readonly surfaceBackgroundColor = computed(() =>
+    !this.imageLoaded() && !this.failed() ? (this.media().dominant_color ?? null) : null,
+  );
 
   private stopObservingVisibility?: () => void;
-  private hasRequestedPreview = false;
-  private hasRequestedOriginal = false;
-  private hasRetriedCachedFile = false;
+  private hasRetriedMediaSession = false;
   private lastMediaId: string | null = null;
-  private ownedPrimaryPreviewUrl: string | null = null;
-  private ownedOriginalUrl: string | null = null;
-  private retainedFileUrl: string | null = null;
   private longPressTimer: ReturnType<typeof setTimeout> | null = null;
   private pressedPointerId: number | null = null;
   private pressStartX = 0;
@@ -147,18 +180,10 @@ export class MediaCardComponent {
 
       if (media.id !== this.lastMediaId) {
         this.lastMediaId = media.id;
-        this.hasRequestedPreview = false;
-        this.hasRequestedOriginal = false;
-        this.hasRetriedCachedFile = false;
-        this.cleanupPreviewUrls();
-        this.previewUrl.set(null);
-        this.originalUrl.set(null);
+        this.hasRetriedMediaSession = false;
+        this.retryToken.set(0);
+        this.imageLoaded.set(false);
         this.failed.set(false);
-        this.loading.set(false);
-      }
-
-      if (this.visible()) {
-        untracked(() => this.loadPrimaryPreview());
       }
     });
 
@@ -182,7 +207,6 @@ export class MediaCardComponent {
       '800px 0px',
       () => {
         this.visible.set(true);
-        this.loadPrimaryPreview();
       },
     );
   }
@@ -191,7 +215,6 @@ export class MediaCardComponent {
     this.stopObservingVisibility?.();
     this.stopObservingVisibility = undefined;
     this.clearLongPress();
-    this.cleanupPreviewUrls();
   }
 
   onSelect(): void {
@@ -280,24 +303,25 @@ export class MediaCardComponent {
 
   onHover(active: boolean): void {
     this.hovered.set(active);
-    if (!active) {
-      return;
-    }
-
-    this.loadOriginal();
   }
 
   onDragStart(event: DragEvent): void {
     this.clearLongPress();
     const media = this.media();
-    const url = this.originalUrl();
-    if (this.interactionDisabled() || media.media_type === MediaType.VIDEO || !url) {
+    if (
+      this.interactionDisabled() ||
+      media.media_type === MediaType.VIDEO ||
+      media.id.startsWith('optimistic:')
+    ) {
       event.preventDefault();
-      this.loadOriginal();
       return;
     }
 
-    populateMediaDragData(event.dataTransfer, media, url);
+    populateMediaDragData(
+      event.dataTransfer,
+      media,
+      this.mediaService.buildFileUrl(media.id, media.version),
+    );
   }
 
   onFocusIn(): void {
@@ -313,23 +337,49 @@ export class MediaCardComponent {
     this.focused.set(false);
   }
 
+  onImageLoad(): void {
+    this.imageLoaded.set(true);
+  }
+
   onImageError(): void {
-    const currentUrl = this.displayUrl();
-    if (!this.retainedFileUrl || currentUrl !== this.retainedFileUrl || this.hasRetriedCachedFile) {
+    const media = this.media();
+    if (media.client_preview_url || media.id.startsWith('optimistic:')) {
+      this.failed.set(true);
       return;
     }
 
-    const mediaId = this.media().id;
-    this.hasRetriedCachedFile = true;
-    this.mediaService.invalidateCachedFileUrl?.(mediaId);
-    this.cleanupPrimaryPreviewUrl();
-    this.previewUrl.set(null);
-    this.originalUrl.set(null);
-    this.hasRequestedPreview = false;
-    this.failed.set(false);
-    if (this.visible()) {
-      this.loadPrimaryPreview();
+    const isAuthenticated = this.authStore?.isAuthenticated?.() ?? false;
+    if (isAuthenticated && this.authService && !this.hasRetriedMediaSession) {
+      const mediaId = media.id;
+      this.hasRetriedMediaSession = true;
+      this.authService
+        .ensureMediaSession(true)
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: () => {
+            if (this.media().id === mediaId) {
+              this.retryToken.update((n) => n + 1);
+              this.failed.set(false);
+            }
+          },
+          error: () => {
+            if (this.media().id === mediaId) {
+              this.failed.set(true);
+            }
+          },
+        });
+      return;
     }
+
+    this.failed.set(true);
+  }
+
+  private withRetryToken(url: string): string {
+    const token = this.retryToken();
+    if (token === 0) {
+      return url;
+    }
+    return `${url}${url.includes('?') ? '&' : '?'}retry=${token}`;
   }
 
   private shouldHandleLongPress(event: PointerEvent): boolean {
@@ -354,164 +404,6 @@ export class MediaCardComponent {
       this.longPressTimer = null;
     }
     this.pressedPointerId = null;
-  }
-
-  private loadPrimaryPreview(): void {
-    if (this.hasRequestedPreview || this.previewUrl() || this.failed()) {
-      return;
-    }
-
-    const source = this.primaryPreviewSource();
-    if (!source?.request) {
-      return;
-    }
-
-    const mediaId = this.media().id;
-    this.hasRequestedPreview = true;
-    this.loading.set(true);
-    source.request
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (url) => {
-          if (this.media().id !== mediaId) {
-            if (source.owned) {
-              URL.revokeObjectURL(url);
-            }
-            return;
-          }
-          this.applyPreviewUrl(url, source.owned, source.cachedFile);
-          this.loading.set(false);
-        },
-        error: () => {
-          if (this.media().id !== mediaId) {
-            return;
-          }
-          this.failed.set(true);
-          this.loading.set(false);
-        },
-      });
-  }
-
-  private loadOriginal(): void {
-    if (this.media().media_type === MediaType.IMAGE || !this.visible() || this.hasRequestedOriginal || this.originalUrl()) {
-      return;
-    }
-
-    const mediaId = this.media().id;
-    this.hasRequestedOriginal = true;
-    this.mediaService
-      .getFileUrl(mediaId)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (url) => {
-          if (this.media().id !== mediaId) {
-            URL.revokeObjectURL(url);
-            return;
-          }
-          this.revokeOwnedOriginalUrl();
-          this.ownedOriginalUrl = url;
-          this.originalUrl.set(url);
-        },
-      });
-  }
-
-  private applyPreviewUrl(url: string, owned: boolean, cachedFile = false): void {
-    const previousRetainedUrl = this.retainedFileUrl;
-    this.retainedFileUrl = null;
-    this.revokeOwnedPrimaryPreviewUrl();
-
-    if (owned) {
-      this.ownedPrimaryPreviewUrl = url;
-    } else if (cachedFile) {
-      this.mediaService.retainCachedFileUrl?.(url);
-      this.retainedFileUrl = url;
-    }
-
-    if (previousRetainedUrl) {
-      this.mediaService.releaseCachedFileUrl?.(previousRetainedUrl);
-    }
-
-    this.previewUrl.set(url);
-    if (this.media().media_type === MediaType.IMAGE) {
-      this.originalUrl.set(url);
-    }
-  }
-
-  private cleanupPreviewUrls(): void {
-    this.cleanupPrimaryPreviewUrl();
-    this.revokeOwnedOriginalUrl();
-  }
-
-  private cleanupPrimaryPreviewUrl(): void {
-    this.revokeOwnedPrimaryPreviewUrl();
-    if (!this.retainedFileUrl) {
-      return;
-    }
-    this.mediaService.releaseCachedFileUrl?.(this.retainedFileUrl);
-    this.retainedFileUrl = null;
-  }
-
-  private revokeOwnedPrimaryPreviewUrl(): void {
-    if (!this.ownedPrimaryPreviewUrl) {
-      return;
-    }
-    URL.revokeObjectURL(this.ownedPrimaryPreviewUrl);
-    this.ownedPrimaryPreviewUrl = null;
-  }
-
-  private revokeOwnedOriginalUrl(): void {
-    if (!this.ownedOriginalUrl) {
-      return;
-    }
-    URL.revokeObjectURL(this.ownedOriginalUrl);
-    this.ownedOriginalUrl = null;
-  }
-
-  private primaryPreviewSource(): {
-    request: Observable<string>;
-    owned: boolean;
-    cachedFile?: boolean;
-  } | null {
-    const media = this.media();
-
-    // Square thumbnails are already cropped; use the full image so its
-    // composition matches the card's original aspect ratio before hover.
-    if (media.media_type === MediaType.IMAGE) {
-      if (this.mediaService.getCachedFileUrl) {
-        return {
-          request: this.mediaService.getCachedFileUrl(media.id),
-          owned: false,
-          cachedFile: true,
-        };
-      }
-      return {
-        request: this.mediaService.getFileUrl(media.id),
-        owned: true,
-      };
-    }
-
-    if (media.media_type === MediaType.VIDEO && media.poster_status === ProcessingStatus.DONE) {
-      return {
-        request: this.mediaService.getPosterUrl(media.id),
-        owned: false,
-      };
-    }
-
-    if (media.thumbnail_status === ProcessingStatus.DONE) {
-      return {
-        request: this.mediaService.getThumbnailUrl(media.id),
-        owned: false,
-      };
-    }
-
-    if (media.media_type === MediaType.GIF) {
-      return {
-        request: this.mediaService.getFileUrl(media.id),
-        owned: true,
-      };
-    }
-
-    return null;
   }
 
   private safePlay(element: HTMLVideoElement): void {

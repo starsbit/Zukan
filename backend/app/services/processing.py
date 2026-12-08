@@ -337,7 +337,6 @@ class ProcessingService:
         media_ids = [item.media.id for item in candidates if item.media is not None]
         favorite_repo = UserFavoriteRepository(self._db)
         favorited = await favorite_repo.get_favorited_ids(media_ids)
-        favorite_counts = await favorite_repo.get_favorite_counts(media_ids)
         items: list[ImportBatchReviewItemRead] = []
         review_candidates: list[ImportBatchItem] = []
         for item in candidates:
@@ -378,7 +377,7 @@ class ProcessingService:
                 ImportBatchReviewItemRead(
                     batch_item_id=item.id,
                     media=build_media_read(
-                        media, media.id in favorited, favorite_counts.get(media.id, 0)
+                        media, media.id in favorited
                     ),
                     entities=[
                         {

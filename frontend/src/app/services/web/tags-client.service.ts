@@ -2,7 +2,7 @@ import { inject, Injectable } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import { API_BASE_URL } from './api.config';
-import { MetadataListScope, MetadataNameListResponse, TagListResponse, TagManagementResult } from '../../models/tags';
+import { MetadataNameListResponse, TagListResponse, TagManagementResult } from '../../models/tags';
 import { normalizeMetadataNameForSubmission } from '../../utils/media-display.utils';
 
 export interface TagListParams {
@@ -12,7 +12,6 @@ export interface TagListParams {
   q?: string;
   sort_by?: 'name' | 'media_count';
   sort_order?: 'asc' | 'desc';
-  scope?: MetadataListScope;
 }
 
 export interface MetadataNameListParams {
@@ -21,7 +20,6 @@ export interface MetadataNameListParams {
   q?: string;
   sort_by?: 'name' | 'media_count';
   sort_order?: 'asc' | 'desc';
-  scope?: MetadataListScope;
 }
 
 @Injectable({ providedIn: 'root' })
@@ -37,7 +35,6 @@ export class TagsClientService {
     if (p.q != null) params = params.set('q', normalizeMetadataQuery(p.q));
     if (p.sort_by != null) params = params.set('sort_by', p.sort_by);
     if (p.sort_order != null) params = params.set('sort_order', p.sort_order);
-    if (p.scope != null) params = params.set('scope', p.scope);
     return this.http.get<TagListResponse>(`${this.base}/api/v1/tags`, { params });
   }
 
@@ -133,7 +130,6 @@ export class TagsClientService {
     if (p.q != null) params = params.set('q', p.q.trim());
     if (p.sort_by != null) params = params.set('sort_by', p.sort_by);
     if (p.sort_order != null) params = params.set('sort_order', p.sort_order);
-    if (p.scope != null) params = params.set('scope', p.scope);
     return this.http.get<MetadataNameListResponse>(`${this.base}${endpoint}`, { params });
   }
 }

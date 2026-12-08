@@ -40,7 +40,6 @@ function makeMedia(id: string, width: number, height: number) {
     poster_status: ProcessingStatus.NOT_APPLICABLE,
     ocr_text: null,
     is_favorited: false,
-    favorite_count: 0,
   };
 }
 
@@ -96,9 +95,14 @@ const uploadTrackerMock = {
 
 const mediaServiceMock = {
   get: vi.fn((id: string) => of(makeMedia(id, 100, 100))),
-  getThumbnailUrl: () => of('blob:thumb'),
-  getPosterUrl: () => of('blob:poster'),
-  getFileUrl: () => of('blob:file'),
+  buildPreviewUrl: (id: string, version?: number | null) =>
+    `/api/v1/media/${id}/preview${version != null ? `?v=${version}` : ''}`,
+  buildThumbnailUrl: (id: string, version?: number | null) =>
+    `/api/v1/media/${id}/thumbnail${version != null ? `?v=${version}` : ''}`,
+  buildPosterUrl: (id: string, version?: number | null) =>
+    `/api/v1/media/${id}/poster${version != null ? `?v=${version}` : ''}`,
+  buildFileUrl: (id: string, version?: number | null) =>
+    `/api/v1/media/${id}/file${version != null ? `?v=${version}` : ''}`,
 };
 
 const sharedProviders = [
@@ -1024,5 +1028,67 @@ describe('MediaBrowserComponent', () => {
     fixture.detectChanges();
 
     expect(restoreSpy).not.toHaveBeenCalled();
+  });
+
+  it('restores scroll anchor when an external sibling shifts the anchored card', async () => {
+    await configureBrowserTestingModule();
+
+    const fixture = TestBed.createComponent(MediaBrowserComponent);
+    fixture.componentRef.setInput('dayGroups', [
+      {
+        date: '2026-03-28',
+        label: 'March 28, 2026',
+        items: [makeMedia('m1', 100, 100)],
+      },
+    ] satisfies DayGroup[]);
+    fixture.componentRef.setInput('timeline', []);
+    fixture.detectChanges();
+
+    const cardEl = fixture.nativeElement.querySelector('zukan-media-card') as HTMLElement;
+    expect(cardEl).toBeTruthy();
+
+    let currentTop = 100;
+    vi.spyOn(cardEl, 'getBoundingClientRect').mockImplementation(() => ({
+      top: currentTop,
+      bottom: currentTop + 100,
+      left: 0,
+      right: 100,
+      width: 100,
+      height: 100,
+      x: 0,
+      y: currentTop,
+      toJSON: () => ({}),
+    }));
+
+    const internal = fixture.componentInstance as unknown as {
+      scrollAnchor: {
+        element: HTMLElement;
+        top: number;
+        month: HTMLElement | null;
+        monthTop: number;
+        scrollY: number;
+      } | null;
+      restoreScrollAnchor: () => void;
+    };
+    internal.scrollAnchor = {
+      element: cardEl,
+      top: 100,
+      month: null,
+      monthTop: 0,
+      scrollY: window.scrollY,
+    };
+
+    const restoreSpy = vi.spyOn(internal, 'restoreScrollAnchor');
+
+    // No shift -> unrelated render does nothing.
+    fixture.componentInstance.onDayHover('2026-03-28');
+    fixture.detectChanges();
+    expect(restoreSpy).not.toHaveBeenCalled();
+
+    // Sibling expands above the feed and shifts the anchored card down by 240px.
+    currentTop = 340;
+    fixture.componentInstance.onDayHover(null);
+    fixture.detectChanges();
+    expect(restoreSpy).toHaveBeenCalledTimes(1);
   });
 });

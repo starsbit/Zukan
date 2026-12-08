@@ -68,10 +68,22 @@ def poster_path(file_id: uuid.UUID) -> Path:
     return (
         contained_path(
             root_path(),
-            f"{settings.generated_files_dir}/posters/{hex_id[:2]}/{hex_id}.png",
+            f"{settings.generated_files_dir}/posters/{hex_id[:2]}/{hex_id}{THUMB_EXT}",
         )
         if settings.library_paths_relative
-        else settings.storage_dir / hex_id[:2] / f"{hex_id}_poster.png"
+        else settings.storage_dir / hex_id[:2] / f"{hex_id}_poster{THUMB_EXT}"
+    )
+
+
+def preview_path(file_id: uuid.UUID) -> Path:
+    hex_id = file_id.hex
+    return (
+        contained_path(
+            root_path(),
+            f"{settings.generated_files_dir}/previews/{hex_id[:2]}/{hex_id}{THUMB_EXT}",
+        )
+        if settings.library_paths_relative
+        else settings.storage_dir / hex_id[:2] / f"{hex_id}_preview{THUMB_EXT}"
     )
 
 
@@ -132,43 +144,56 @@ async def save_bytes(
     )
 
 
-def delete_media_files(
-    filepath: str,
-    poster_path_str: str | None = None,
-    thumbnail_path_str: str | None = None,
-) -> None:
-    path = resolve_media_path(filepath)
-    for candidate in (
-        path,
-        resolve_media_path(poster_path_str) if poster_path_str else None,
-        resolve_media_path(thumbnail_path_str) if thumbnail_path_str else None,
-    ):
-        if candidate:
-            filesystem = filesystem_for_path(candidate)
-            filesystem.remove(filesystem.relative(candidate))
+def _remove_media_paths(primary: Path, *extras: Path | None) -> None:
+    seen: set[Path] = set()
+    for candidate in (primary, *extras):
+        if candidate is None or candidate in seen:
+            continue
+        seen.add(candidate)
+        filesystem = filesystem_for_path(candidate)
+        filesystem.remove(filesystem.relative(candidate))
     try:
-        path.parent.rmdir()
+        primary.parent.rmdir()
     except OSError:
         pass
 
 
-def delete_file(filepath: str) -> None:
-    path = Path(filepath)
-    poster = None
-    thumb = None
-    try:
-        file_id = uuid.UUID(path.stem)
-        thumb = str(thumbnail_path(file_id))
-        poster = str(poster_path(file_id))
-    except ValueError:
-        pass
-    from backend.app.utils.library_paths import stored_path
-
-    delete_media_files(
-        filepath,
-        stored_path(poster) if poster else None,
-        stored_path(thumb) if thumb else None,
+def delete_media_files(
+    filepath: str,
+    poster_path_str: str | None = None,
+    thumbnail_path_str: str | None = None,
+    preview_path_str: str | None = None,
+) -> None:
+    _remove_media_paths(
+        resolve_media_path(filepath),
+        resolve_media_path(poster_path_str) if poster_path_str else None,
+        resolve_media_path(thumbnail_path_str) if thumbnail_path_str else None,
+        resolve_media_path(preview_path_str) if preview_path_str else None,
     )
+
+
+def delete_file(filepath: str) -> None:
+    primary = resolve_media_path(filepath)
+    extras: list[Path] = []
+    try:
+        file_id = uuid.UUID(primary.stem)
+    except ValueError:
+        file_id = None
+    if file_id is not None:
+        poster = poster_path(file_id)
+        extras.extend(
+            [
+                thumbnail_path(file_id),
+                poster,
+                poster.with_suffix(".png"),
+                preview_path(file_id),
+                primary.with_name(f"{primary.stem}_thumb{THUMB_EXT}"),
+                primary.with_name(f"{primary.stem}_poster{THUMB_EXT}"),
+                primary.with_name(f"{primary.stem}_poster.png"),
+                primary.with_name(f"{primary.stem}_preview{THUMB_EXT}"),
+            ]
+        )
+    _remove_media_paths(primary, *extras)
 
 
 def zip_media(rows: list[Media]) -> BinaryIO:

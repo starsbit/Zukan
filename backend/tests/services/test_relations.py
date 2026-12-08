@@ -183,7 +183,6 @@ async def test_list_character_names_uses_sql_pagination_and_cursor(fake_db, user
         user=user,
         entity_type=MediaEntityType.character,
         query=None,
-        scope="accessible",
         sort_by="media_count",
         sort_order="desc",
         after_val=None,

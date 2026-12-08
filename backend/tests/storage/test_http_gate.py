@@ -29,6 +29,7 @@ async def test_disconnected_mount_keeps_metadata_accessible_but_blocks_assets_an
         assert (await client.get("/api/v1/media")).status_code == 200
         assert (await client.get("/api/v1/me")).status_code == 200
         assert (await client.get("/api/v1/media/test/file")).status_code == 503
+        assert (await client.get("/api/v1/media/test/preview")).status_code == 503
         assert (await client.post("/api/v1/media/upload")).status_code == 503
         assert (await client.get("/api/v1/albums/test/download")).status_code == 503
         assert (await client.get("/api/v1/admin/storage")).status_code == 200

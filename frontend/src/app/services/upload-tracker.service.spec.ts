@@ -211,7 +211,6 @@ describe('UploadTrackerService', () => {
               poster_status: ProcessingStatus.NOT_APPLICABLE,
               ocr_text: null,
               is_favorited: false,
-              favorite_count: 0,
             },
           },
         ],
@@ -736,7 +735,6 @@ describe('UploadTrackerService', () => {
             poster_status: ProcessingStatus.NOT_APPLICABLE,
             ocr_text: null,
             is_favorited: false,
-            favorite_count: 0,
             tag_details: [],
             external_refs: [],
             entities: [],
@@ -823,7 +821,6 @@ describe('UploadTrackerService', () => {
           poster_status: ProcessingStatus.NOT_APPLICABLE,
           ocr_text: null,
           is_favorited: false,
-          favorite_count: 0,
         },
       },
     ]);

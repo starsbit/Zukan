@@ -92,14 +92,12 @@ export class MetadataNameMergeDialogComponent {
               page_size: 8,
               sort_by: 'media_count',
               sort_order: 'desc',
-              scope: 'owner',
             })
           : this.tagsClient.listSeriesNames({
               q: query,
               page_size: 8,
               sort_by: 'media_count',
               sort_order: 'desc',
-              scope: 'owner',
             });
         return request;
       }),

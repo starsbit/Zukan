@@ -58,15 +58,21 @@ export class TodayStoriesRailComponent {
     }
 
     this.requestedPreviewIds.add(item.id);
-    const request = item.media_type === MediaType.VIDEO
-      ? this.mediaService.getPosterUrl(item.id)
-      : this.mediaService.getThumbnailUrl(item.id);
+    const url = item.media_type === MediaType.VIDEO
+      ? this.mediaService.buildPosterUrl(item.id, item.version)
+      : this.mediaService.buildThumbnailUrl(item.id, item.version);
 
-    request.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: (url) => {
-        this.previewUrls.update((current) => ({ ...current, [item.id]: url }));
-      },
-      error: () => {},
+    this.previewUrls.update((current) => ({ ...current, [item.id]: url }));
+  }
+
+  onPreviewError(mediaId: string): void {
+    this.previewUrls.update((current) => {
+      if (!(mediaId in current)) {
+        return current;
+      }
+      const next = { ...current };
+      delete next[mediaId];
+      return next;
     });
   }
 

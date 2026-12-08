@@ -57,7 +57,6 @@ function buildMediaItem(id: string, filename: string, capturedAt: string) {
     poster_status: 'not_applicable',
     ocr_text: null,
     is_favorited: false,
-    favorite_count: 0,
     tag_details: [],
     external_refs: [],
     entities: [],
@@ -533,7 +532,23 @@ async function registerReviewFlowRoutes(
     });
   });
 
-  await page.route('**/api/v1/media/*/thumbnail', async (route) => {
+  await page.route('**/api/v1/media/*/preview*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'image/png',
+      body: PNG_1X1,
+    });
+  });
+
+  await page.route('**/api/v1/media/*/thumbnail*', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'image/png',
+      body: PNG_1X1,
+    });
+  });
+
+  await page.route('**/api/v1/media/*/poster*', async (route) => {
     await route.fulfill({
       status: 200,
       contentType: 'image/png',

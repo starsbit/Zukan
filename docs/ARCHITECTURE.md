@@ -12,17 +12,25 @@ All architectural changes must preserve these deployment and data invariants:
 
 ---
 
-## Current Architecture (Post-Phase 1)
+## Current Architecture (Post-Phase 2)
+
+### Database & Schema (`backend/migrations/`)
+
+- **Alembic `0027_media_previews_and_cleanup`**: Adds nullable `media.preview_path`, `preview_width`, `preview_height`, and `dominant_color` (`String(7)`) columns, and drops the legacy `app_announcements` table, `users.last_seen_announcement_id` column, and `announcement_severity_enum` type.
 
 ### Backend (`backend/app/`)
 
 The FastAPI backend is structured into thin HTTP routers, domain services, async SQLAlchemy repositories, dedicated worker loops, and bounded storage I/O helpers:
 
-- **Routers (`backend/app/routers/`)**: Validate requests, enforce single-owner auth dependencies (`deps.py`), and delegate to services. Media endpoints are split between `media.py` (browsing, search, timeline, similarity, metadata mutations) and `media_assets.py` (authenticated thumbnail, poster, and file delivery with `ETag` and `Cache-Control` headers); storage administration lives in `storage.py`.
+- **Routers (`backend/app/routers/`)**: Validate requests, enforce single-owner auth dependencies (`deps.py`), and delegate to services. Media endpoints are split between `media.py` (browsing, search, timeline, similarity, metadata mutations) and `media_assets.py` (authenticated thumbnail, preview, poster, and file delivery with `ETag` and `Cache-Control` headers); storage administration lives in `storage.py`.
 - **Services (`backend/app/services/`)**: Orchestrate workflows and domain rules (`media/query.py`, `media/upload.py`, `media/lifecycle.py`, `media/processing.py`, `processing.py`, `relations.py`, `tags.py`, `notifications.py`, `library_storage.py`, `library_classification.py`, `library_matching.py`, `hybrid_similarity.py`).
 - **Repositories (`backend/app/repositories/`)**: Encapsulate async SQLAlchemy queries (`media.py`, `media_filters.py`, `processing.py`, `relations.py`, `tags.py`, `albums.py`, `embeddings.py`, `notifications.py`).
+- **Aspect-Preserving WebP Previews, WebP Posters & Dominant Color (`backend/app/utils/thumbnails.py`, `backend/app/routers/media_assets.py`, `backend/app/workers/media_workers.py`)**: Generates aspect-preserving WebP previews (max 960px long edge, no upscaling, EXIF-transposed, alpha-preserving WebP `q=82` under `.zukan/previews/`), Pillow `#rrggbb` `dominant_color` placeholders, and WebP posters for new GIF/video uploads (retaining `.png`/`.webp` MIME compatibility for legacy posters). `GET /api/v1/media/{id}/preview` serves immutable caching (`max-age=31536000, immutable`) when versioned with `?v=` and falls back to short `max-age=300` otherwise. A throttled `preview_backfill_worker` populates missing previews and `dominant_color` on existing records (disabled in `DEMO_MODE`).
+- **Scoped `HttpOnly` Media Cookie (`backend/app/routers/deps.py`, `backend/app/routers/auth.py`, `backend/app/utils/tokens.py`)**: Issues `zukan_media_token` (`typ="media"`, `Path=/api/v1/media`, `HttpOnly`, `SameSite=Lax`, auto-`Secure` on HTTPS) alongside login/refresh/OIDC callback and via `POST /api/v1/auth/media-session` bootstrap for already-logged-in browsers. `get_current_user_for_media_asset` is restricted strictly to read-only asset `GET` endpoints in `media_assets.py`.
+- **Optional Nginx `X-Accel-Redirect` (`backend/app/config.py`, `backend/app/routers/media_assets.py`, `frontend/nginx.conf`)**: When `X_ACCEL_REDIRECT_ENABLED=true` (with `X_ACCEL_REDIRECT_PREFIX=/internal-library`, default) and relative library paths are active, FastAPI authorizes asset requests and offloads static/byte-range file serving to Nginx's internal `location ^~ /internal-library/` block (`alias /library/; sendfile on;`).
+- **Single-Owner API Cleanup**: Removed legacy `app_announcements` endpoints/models/schemas, `favorite_count` from media projections/schemas, and `MetadataListScope` (`scope` query parameter) from tags/entities endpoints.
 - **SQL-Pushed Filtering & Cursor Pagination (`backend/app/utils/pagination.py`, `backend/app/repositories/media_filters.py`, `backend/app/services/media/query.py`)**: Tag, character/series entity, OCR text, date-range, media-type, and NSFW/sensitive filters along with keyset cursor clauses (`encode_cursor`, `decode_cursor`, `decode_cursor_typed`, `apply_cursor_where`) are pushed into PostgreSQL queries instead of filtering pages in Python.
-- **Background Workers (`backend/app/workers/media_workers.py`)**: Extracted from `main.py` lifespan setup into a dedicated module managing `tag_queue`, `embedding_backfill_queue`, `post_tag_queue`, `ml_startup_state`, and worker coroutines for ONNX tagging, OCR, and embedding backfill.
+- **Background Workers (`backend/app/workers/media_workers.py`)**: Extracted from `main.py` lifespan setup into a dedicated module managing `tag_queue`, `embedding_backfill_queue`, `post_tag_queue`, `ml_startup_state`, and worker coroutines for ONNX tagging, OCR, embedding backfill, and `preview_backfill_worker`.
 - **Bounded Storage I/O Pools (`backend/app/storage/io.py`)**: Isolates blocking filesystem and NAS operations off the asyncio event loop using separate AnyIO `CapacityLimiter` pools for reads (`READ_IO_CONCURRENCY = 16`, `run_storage_read_io`) and writes (`WRITE_IO_CONCURRENCY = 4`, `run_storage_io`), shielding tasks so cancellation waits for in-flight disk calls before releasing storage leases.
 - **Storage Cutover Gate (`backend/app/services/storage_gate.py`)**: `StorageGate` drains active readers/writers during storage migration cutover (`paused`/`frozen`) and uses a short TTL cache (`READ_AVAILABILITY_TTL_SECONDS = 2.0`) with `_cache_epoch` invalidation so concurrent asset reads avoid repeated NAS availability probes while keeping failure and cutover transitions consistent.
 - **Thread-Safe LRU Color Cache (`backend/app/services/hybrid_similarity.py`)**: `HybridSimilarityScorer` caches extracted color histograms in an `OrderedDict` LRU (`DEFAULT_COLOR_CACHE_MAXSIZE = 2048`) protected by a `threading.Lock` for hybrid visual/tag/color similarity scoring and library classification.
@@ -32,21 +40,21 @@ The FastAPI backend is structured into thin HTTP routers, domain services, async
 The Angular 21 client is built around standalone `OnPush` components, Signals, and lazy-loaded routes:
 
 - **Routing & State (`app.routes.ts`, `services/`, `services/web/`)**: Feature pages (`gallery`, `album`, `album-detail`, `favorites`, `tags`, `trash`, `admin`, `login`, `media/:mediaId`) load lazily. Typed HTTP clients under `services/web/` (`media-client.service.ts`, `storage-client.service.ts`, `admin-client.service.ts`, `albums-client.service.ts`, `tags-client.service.ts`, `auth-client.service.ts`, etc.) back Signal-driven stores (`auth.store.ts`, `gallery.store.ts`, `album.store.ts`).
+- **Direct Browser Media Delivery & Silent Cookie Renewal (`auth.service.ts`, `auth-session.service.ts`, `media.service.ts`, `media-card`, `media-inspector-dialog`, `today-stories`)**: Replaces XHR Blob buffering and `BlobUrlCache` with native `<img src>` and `<video src>` requests authenticated via the `zukan_media_token` `HttpOnly` cookie, using `dominant_color` placeholders before decode, `POST /api/v1/auth/media-session` bootstrap, silent renewal at 70% TTL and on `visibilitychange`, and video URL version locking during metadata edits.
 - **Shared Viewport Observer Pooling (`frontend/src/app/services/viewport-visibility.service.ts`)**: `ViewportVisibilityService` shares a single `IntersectionObserver` per `rootMargin` across all media cards and `LazyViewportDirective` targets instead of creating one observer per element.
-- **Pinned Blob URL Cache (`frontend/src/app/utils/blob-url.utils.ts`)**: `BlobUrlCache` (`maxEntries = 300`) manages object URLs with reference-counted pinning (`retain` / `release`) and deferred `pendingRevoke` disposal so LRU eviction never revokes a URL still rendered in the DOM.
 - **Justified Layout Engine (`frontend/src/app/utils/justified-layout.utils.ts`)**: Computes responsive justified row geometry (`justifyRows`, `preferredRowHeight`, `aspectRatioForMedia`), timeline day/month groupings, and scroll metrics for the media browser.
 
 ---
 
 ## Multi-Phase Evolution & Production Upgrade Strategy
 
-The roadmap below builds incrementally on Phase 1 while respecting PostgreSQL 16 + Alembic, NAS safety, `restart.sh`, and `scripts/demo-refresh.sh`:
+The roadmap below builds incrementally while respecting PostgreSQL 16 + Alembic, NAS safety, `restart.sh`, and `scripts/demo-refresh.sh`:
 
-### Phase 2 — Media Delivery & Perceived Performance
+### Phase 2 — Media Delivery & Perceived Performance (Completed)
 
-- **Aspect-preserving WebP previews & BlurHash**: Generate aspect-preserving WebP preview thumbnails (Pinterest-style proportions matching each asset's aspect ratio) alongside compact BlurHash strings persisted in PostgreSQL so rows paint instantaneously before image bytes finish loading.
-- **Scoped `HttpOnly` media cookie**: Issue a narrowly scoped `HttpOnly` media cookie so `<img src>` and `<video>` elements load directly through native browser HTTP caching and byte-range support, eliminating JS `fetch()` + `BlobUrlCache` memory overhead for routine grid browsing.
-- **Optional Nginx `X-Accel-Redirect`**: Allow FastAPI (`media_assets.py`) to authorize requests and hand off local/cached asset streaming to Nginx via `X-Accel-Redirect` when deployed behind the reverse proxy.
+- **Aspect-preserving WebP previews, WebP posters & `dominant_color`**: Delivered via Alembic `0027_media_previews_and_cleanup`, `utils/thumbnails.py`, `GET /api/v1/media/{id}/preview`, and `preview_backfill_worker`, rendering `#rrggbb` placeholders before image decode.
+- **Scoped `HttpOnly` media cookie & native browser delivery**: Delivered via `zukan_media_token`, `POST /api/v1/auth/media-session`, silent renewal, and direct `<img src>` / `<video src>` elements (removing `BlobUrlCache`), alongside single-owner API cleanup (`app_announcements`, `favorite_count`, `MetadataListScope`).
+- **Optional Nginx `X-Accel-Redirect` (opt-in on production)**: Disabled by default; to enable zero-copy static and byte-range asset offload on production, mount the library read-only at `/library` inside the `frontend` Nginx container and set `X_ACCEL_REDIRECT_ENABLED=true` (and optionally `X_ACCEL_REDIRECT_PREFIX=/internal-library`) on the `api` service.
 
 ### Phase 3 — Transactional Worker Queue & Realtime Updates
 

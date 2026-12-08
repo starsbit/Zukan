@@ -8,7 +8,6 @@ from backend.app.models.auth import User
 from backend.app.routers.deps import current_user
 from backend.app.schemas import (
     AUTHENTICATED_ERROR_RESPONSES,
-    MetadataListScope,
     MetadataNameListResponse,
     NameMergeRequest,
     NameRenameRequest,
@@ -31,7 +30,6 @@ async def list_tags(
     q: str | None = Query(default=None, min_length=1),
     sort_by: Literal["name", "media_count"] = Query(default="media_count", description="Field to sort by."),
     sort_order: Literal["asc", "desc"] = Query(default="desc", description="Sort direction."),
-    scope: MetadataListScope = Query(default=MetadataListScope.ACCESSIBLE, description="Result visibility scope."),
     user: User = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -43,7 +41,6 @@ async def list_tags(
         query=q,
         sort_by=sort_by,
         sort_order=sort_order,
-        scope=scope,
     )
 
 
@@ -54,7 +51,6 @@ async def list_character_names(
     q: str | None = Query(default=None, min_length=1),
     sort_by: Literal["name", "media_count"] = Query(default="media_count", description="Field to sort by."),
     sort_order: Literal["asc", "desc"] = Query(default="desc", description="Sort direction."),
-    scope: MetadataListScope = Query(default=MetadataListScope.ACCESSIBLE, description="Result visibility scope."),
     user: User = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -65,7 +61,6 @@ async def list_character_names(
         query=q,
         sort_by=sort_by,
         sort_order=sort_order,
-        scope=scope,
     )
 
 
@@ -76,7 +71,6 @@ async def list_series_names(
     q: str | None = Query(default=None, min_length=1),
     sort_by: Literal["name", "media_count"] = Query(default="media_count", description="Field to sort by."),
     sort_order: Literal["asc", "desc"] = Query(default="desc", description="Sort direction."),
-    scope: MetadataListScope = Query(default=MetadataListScope.ACCESSIBLE, description="Result visibility scope."),
     user: User = Depends(current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -87,7 +81,6 @@ async def list_series_names(
         query=q,
         sort_by=sort_by,
         sort_order=sort_order,
-        scope=scope,
     )
 
 

@@ -23,7 +23,14 @@ describe('TodayStoriesViewerComponent', () => {
   it('pauses timed advance while pressed and resumes afterward', async () => {
     const store = createStore();
     const dialogRef = { close: vi.fn() };
-    const mediaService = { getFileUrl: vi.fn(() => of('blob:file')) };
+    const mediaService = {
+      buildFileUrl: vi.fn((id: string, version?: number | null) =>
+        `/api/v1/media/${id}/file${version != null ? `?v=${version}` : ''}`,
+      ),
+      buildPosterUrl: vi.fn((id: string, version?: number | null) =>
+        `/api/v1/media/${id}/poster${version != null ? `?v=${version}` : ''}`,
+      ),
+    };
 
     await TestBed.configureTestingModule({
       imports: [TodayStoriesViewerComponent],
@@ -52,7 +59,14 @@ describe('TodayStoriesViewerComponent', () => {
   it('closes with reveal and open actions for the active story', async () => {
     const store = createStore();
     const dialogRef = { close: vi.fn() };
-    const mediaService = { getFileUrl: vi.fn(() => of('blob:file')) };
+    const mediaService = {
+      buildFileUrl: vi.fn((id: string, version?: number | null) =>
+        `/api/v1/media/${id}/file${version != null ? `?v=${version}` : ''}`,
+      ),
+      buildPosterUrl: vi.fn((id: string, version?: number | null) =>
+        `/api/v1/media/${id}/poster${version != null ? `?v=${version}` : ''}`,
+      ),
+    };
 
     await TestBed.configureTestingModule({
       imports: [TodayStoriesViewerComponent],
@@ -91,9 +105,9 @@ describe('TodayStoriesViewerComponent', () => {
         {
           ...groups[0]!,
           items: groups[0]!.items.map((item, index) => index === 0
-            ? { ...item, is_favorited: true, favorite_count: item.favorite_count + 1 }
+            ? { ...item, is_favorited: true, version: item.version + 1 }
             : item),
-          coverItem: { ...groups[0]!.coverItem, is_favorited: true, favorite_count: 1 },
+          coverItem: { ...groups[0]!.coverItem, is_favorited: true, version: groups[0]!.coverItem.version + 1 },
         },
       ]);
       return of(groupsSignal()[0]!.items[0]!);
@@ -103,7 +117,14 @@ describe('TodayStoriesViewerComponent', () => {
       toggleFavorite,
     };
     const dialogRef = { close: vi.fn() };
-    const mediaService = { getFileUrl: vi.fn(() => of('blob:file')) };
+    const mediaService = {
+      buildFileUrl: vi.fn((id: string, version?: number | null) =>
+        `/api/v1/media/${id}/file${version != null ? `?v=${version}` : ''}`,
+      ),
+      buildPosterUrl: vi.fn((id: string, version?: number | null) =>
+        `/api/v1/media/${id}/poster${version != null ? `?v=${version}` : ''}`,
+      ),
+    };
 
     await TestBed.configureTestingModule({
       imports: [TodayStoriesViewerComponent],
@@ -124,14 +145,21 @@ describe('TodayStoriesViewerComponent', () => {
     fixture.detectChanges();
 
     expect(toggleFavorite).toHaveBeenCalledTimes(1);
-    expect(mediaService.getFileUrl).toHaveBeenCalledTimes(1);
+    expect(mediaService.buildFileUrl).toHaveBeenCalledTimes(1);
     expect(fixture.componentInstance.activeItem()?.is_favorited).toBe(true);
   });
 
   it('closes after the final item in the year group completes', async () => {
     const store = createStore();
     const dialogRef = { close: vi.fn() };
-    const mediaService = { getFileUrl: vi.fn(() => of('blob:file')) };
+    const mediaService = {
+      buildFileUrl: vi.fn((id: string, version?: number | null) =>
+        `/api/v1/media/${id}/file${version != null ? `?v=${version}` : ''}`,
+      ),
+      buildPosterUrl: vi.fn((id: string, version?: number | null) =>
+        `/api/v1/media/${id}/poster${version != null ? `?v=${version}` : ''}`,
+      ),
+    };
 
     await TestBed.configureTestingModule({
       imports: [TodayStoriesViewerComponent],
@@ -166,7 +194,14 @@ describe('TodayStoriesViewerComponent', () => {
       toggleFavorite: vi.fn(),
     };
     const dialogRef = { close: vi.fn() };
-    const mediaService = { getFileUrl: vi.fn(() => of('blob:video')) };
+    const mediaService = {
+      buildFileUrl: vi.fn((id: string, version?: number | null) =>
+        `/api/v1/media/${id}/file${version != null ? `?v=${version}` : ''}`,
+      ),
+      buildPosterUrl: vi.fn((id: string, version?: number | null) =>
+        `/api/v1/media/${id}/poster${version != null ? `?v=${version}` : ''}`,
+      ),
+    };
 
     await TestBed.configureTestingModule({
       imports: [TodayStoriesViewerComponent],
@@ -210,7 +245,14 @@ describe('TodayStoriesViewerComponent', () => {
       toggleFavorite: vi.fn(),
     };
     const dialogRef = { close: vi.fn() };
-    const mediaService = { getFileUrl: vi.fn(() => of('blob:video')) };
+    const mediaService = {
+      buildFileUrl: vi.fn((id: string, version?: number | null) =>
+        `/api/v1/media/${id}/file${version != null ? `?v=${version}` : ''}`,
+      ),
+      buildPosterUrl: vi.fn((id: string, version?: number | null) =>
+        `/api/v1/media/${id}/poster${version != null ? `?v=${version}` : ''}`,
+      ),
+    };
 
     await TestBed.configureTestingModule({
       imports: [TodayStoriesViewerComponent],
@@ -303,7 +345,6 @@ function makeMedia(id: string, capturedAt: string, isFavorited = false) {
     poster_status: ProcessingStatus.NOT_APPLICABLE,
     ocr_text: null,
     is_favorited: isFavorited,
-    favorite_count: isFavorited ? 1 : 0,
   };
 }
 

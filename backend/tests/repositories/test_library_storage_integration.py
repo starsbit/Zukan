@@ -123,7 +123,7 @@ async def test_file_routes_and_processing_after_migration(library, db_session, m
     from fastapi import FastAPI
     from backend.app.database import get_db
     from backend.app.routers import media as media_router
-    from backend.app.routers.deps import current_user
+    from backend.app.routers.deps import current_user, get_current_user_for_media_asset
     from backend.app.utils.frame_sampling import sample_media_frames
     from backend.app.utils.storage import zip_media
     source, target = library
@@ -140,6 +140,7 @@ async def test_file_routes_and_processing_after_migration(library, db_session, m
         yield db_session
     app.dependency_overrides[get_db] = db_override
     app.dependency_overrides[current_user] = lambda: user
+    app.dependency_overrides[get_current_user_for_media_asset] = lambda: user
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
         response = await client.get(f'/api/v1/media/{record.id}/file')
         assert response.status_code == 200 and response.content == (target / record.filepath).read_bytes()
@@ -169,13 +170,13 @@ async def test_gif_and_video_migration_with_posters(library, db_session, make_us
     assert result['added'] == 2
     records = list((await db_session.scalars(select(Media))).all())
     assert {r.media_type for r in records} == {MediaType.GIF, MediaType.VIDEO}
-    assert all(r.poster_path and r.thumbnail_path for r in records)
+    assert all(r.poster_path and r.thumbnail_path and r.preview_path and r.dominant_color for r in records)
     await service.start_migration(db_session, str(target)); await asyncio.gather(*list(service.job_tasks))
     job = await db_session.scalar(select(StorageMigration))
     assert job.state == 'complete', job.error
     for record in records:
         await db_session.refresh(record)
-        assert (target / record.filepath).exists() and (target / record.poster_path).exists()
+        assert (target / record.filepath).exists() and (target / record.poster_path).exists() and (target / record.preview_path).exists()
         assert not (source / record.filepath).exists()
 
 @pytest.mark.asyncio

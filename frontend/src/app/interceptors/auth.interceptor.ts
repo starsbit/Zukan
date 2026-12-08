@@ -7,6 +7,11 @@ import { AuthStore, RefreshResult } from '../services/web/auth.store';
 import { AuthClientService } from '../services/web/auth-client.service';
 
 const AUTH_PATH = '/api/v1/auth/';
+const MEDIA_SESSION_PATH = '/api/v1/auth/media-session';
+
+function isAuthEndpoint(url: string): boolean {
+  return url.includes(AUTH_PATH) && !url.includes(MEDIA_SESSION_PATH);
+}
 
 function withBearer<T>(req: HttpRequest<T>, token: string): HttpRequest<T> {
   return req.clone({ setHeaders: { Authorization: `Bearer ${token}` } });
@@ -73,7 +78,7 @@ function handleTokenRefresh(
 }
 
 export const authInterceptor: HttpInterceptorFn = (req, next) => {
-  if (req.url.includes(AUTH_PATH)) {
+  if (isAuthEndpoint(req.url)) {
     return next(req);
   }
 

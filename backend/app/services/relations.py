@@ -13,7 +13,6 @@ from backend.app.repositories.relations import (
 from backend.app.schemas import (
     EntityCreate,
     ExternalRefCreate,
-    MetadataListScope,
     MetadataNameListResponse,
     MetadataNameRead,
     TagManagementResult,
@@ -97,7 +96,6 @@ class RelationService:
         query: str | None = None,
         sort_by: str = "media_count",
         sort_order: str = "desc",
-        scope: MetadataListScope = MetadataListScope.ACCESSIBLE,
     ) -> MetadataNameListResponse:
         return await self._list_entity_names(
             user,
@@ -107,7 +105,6 @@ class RelationService:
             query=query,
             sort_by=sort_by,
             sort_order=sort_order,
-            scope=scope,
         )
 
     async def list_series_names(
@@ -119,7 +116,6 @@ class RelationService:
         query: str | None = None,
         sort_by: str = "media_count",
         sort_order: str = "desc",
-        scope: MetadataListScope = MetadataListScope.ACCESSIBLE,
     ) -> MetadataNameListResponse:
         return await self._list_entity_names(
             user,
@@ -129,7 +125,6 @@ class RelationService:
             query=query,
             sort_by=sort_by,
             sort_order=sort_order,
-            scope=scope,
         )
 
     async def trash_media_by_character_name(self, user, *, character_name: str) -> TagManagementResult:
@@ -280,10 +275,9 @@ class RelationService:
         query: str | None,
         sort_by: str,
         sort_order: str,
-        scope: MetadataListScope,
     ) -> MetadataNameListResponse:
         repo = MediaEntityRepository(self._db)
-        total = await repo.count_entity_names(user=user, entity_type=entity_type, query=query, scope=scope)
+        total = await repo.count_entity_names(user=user, entity_type=entity_type, query=query)
         after_val = None
         after_name = None
         if after:
@@ -296,7 +290,6 @@ class RelationService:
             user=user,
             entity_type=entity_type,
             query=query,
-            scope=scope,
             sort_by=sort_by,
             sort_order=sort_order,
             after_val=after_val,

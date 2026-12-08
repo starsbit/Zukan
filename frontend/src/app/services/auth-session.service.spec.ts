@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
 import { AuthSessionService } from './auth-session.service';
+import { AuthService } from './auth.service';
 import { UserStore } from './user.store';
 import { AuthStore, LOCAL_STORAGE, SESSION_STORAGE } from './web/auth.store';
 
@@ -43,11 +44,15 @@ function createStorage(): Storage {
 describe('AuthSessionService', () => {
   let authStore: AuthStore;
   let userStore: { load: ReturnType<typeof vi.fn>; clear: ReturnType<typeof vi.fn> };
+  let authService: { ensureMediaSession: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
     userStore = {
       load: vi.fn(() => of(mockUser)),
       clear: vi.fn(),
+    };
+    authService = {
+      ensureMediaSession: vi.fn(() => of(void 0)),
     };
 
     TestBed.configureTestingModule({
@@ -57,6 +62,7 @@ describe('AuthSessionService', () => {
         { provide: LOCAL_STORAGE, useFactory: createStorage },
         { provide: SESSION_STORAGE, useFactory: createStorage },
         { provide: UserStore, useValue: userStore },
+        { provide: AuthService, useValue: authService },
       ],
     });
 
@@ -69,15 +75,30 @@ describe('AuthSessionService', () => {
     await service.restore();
 
     expect(userStore.load).not.toHaveBeenCalled();
+    expect(authService.ensureMediaSession).not.toHaveBeenCalled();
   });
 
-  it('loads the current user when a remembered session is already stored', async () => {
+  it('loads the current user and ensures media session when a remembered session is already stored', async () => {
     authStore.setTokens(mockTokens, true);
     const service = TestBed.inject(AuthSessionService);
 
     await service.restore();
 
     expect(userStore.load).toHaveBeenCalledTimes(1);
+    expect(authService.ensureMediaSession).toHaveBeenCalledTimes(1);
+    expect(authStore.isAuthenticated()).toBe(true);
+  });
+
+  it('keeps the valid session when ensureMediaSession fails transiently', async () => {
+    authStore.setTokens(mockTokens, true);
+    authService.ensureMediaSession.mockReturnValue(throwError(() => new Error('network error')));
+    const service = TestBed.inject(AuthSessionService);
+
+    await service.restore();
+
+    expect(userStore.load).toHaveBeenCalledTimes(1);
+    expect(authService.ensureMediaSession).toHaveBeenCalledTimes(1);
+    expect(userStore.clear).not.toHaveBeenCalled();
     expect(authStore.isAuthenticated()).toBe(true);
   });
 
@@ -89,6 +110,7 @@ describe('AuthSessionService', () => {
     await service.restore();
 
     expect(userStore.load).toHaveBeenCalledTimes(1);
+    expect(authService.ensureMediaSession).not.toHaveBeenCalled();
     expect(userStore.clear).toHaveBeenCalledTimes(1);
     expect(authStore.isAuthenticated()).toBe(false);
     expect(authStore.getAccessToken()).toBeNull();

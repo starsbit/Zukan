@@ -55,7 +55,7 @@ describe('NavbarSearchComponent', () => {
         },
       },
     };
-    const tagsList = vi.fn((params: { q?: string; scope?: string }) => of({
+    const tagsList = vi.fn((params: { q?: string }) => of({
       items: params.q ? [{ id: 1, name: 'Saber', media_count: 10, category: 4, category_name: 'character', category_key: 'character' }] : [],
       total: 1,
       next_cursor: null,
@@ -118,14 +118,14 @@ describe('NavbarSearchComponent', () => {
     };
   }
 
-  it('uses accessible suggestions on favorites', async () => {
+  it('requests tag, character, and series suggestions without scope', async () => {
     const { fixture, element, tagsList, getCharacterSuggestions, getSeriesSuggestions } = await createComponent('/favorites');
 
     await setInputValue(fixture, element, 'Sab');
 
-    expect(tagsList).toHaveBeenCalledWith(expect.objectContaining({ q: 'Sab', scope: 'accessible' }));
-    expect(getCharacterSuggestions).toHaveBeenCalledWith('Sab', 6, 'accessible');
-    expect(getSeriesSuggestions).toHaveBeenCalledWith('Sab', 6, 'accessible');
+    expect(tagsList).toHaveBeenCalledWith({ q: 'Sab', page_size: 6 });
+    expect(getCharacterSuggestions).toHaveBeenCalledWith('Sab', 6);
+    expect(getSeriesSuggestions).toHaveBeenCalledWith('Sab', 6);
   });
 
   it('creates a tag chip from a suggestion selection', async () => {

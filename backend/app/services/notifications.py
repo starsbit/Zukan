@@ -49,19 +49,6 @@ class NotificationService:
         )
         return notification
 
-    async def publish_announcement(self, announcement):
-        self._db.add(
-            Notification(
-                type=NotificationType.app_update,
-                title=announcement.title,
-                body=announcement.message,
-                is_read=False,
-                data={"announcement_id": str(announcement.id)},
-            )
-        )
-        await self._db.commit()
-        return 1
-
     async def list_notifications(
         self,
         *,

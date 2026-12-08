@@ -125,7 +125,7 @@ describe('AlbumDetailComponent', () => {
       delete: vi.fn(() => of(void 0)),
     };
     const mediaService = {
-      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
+      buildThumbnailUrl: vi.fn((id: string) => `/api/v1/media/${id}/thumbnail`),
       upload: vi.fn(),
     };
 
@@ -207,7 +207,7 @@ describe('AlbumDetailComponent', () => {
       delete: vi.fn(() => of(void 0)),
     };
     const mediaService = {
-      getThumbnailUrl: vi.fn((id: string) => of(`blob:${id}`)),
+      buildThumbnailUrl: vi.fn((id: string) => `/api/v1/media/${id}/thumbnail`),
       upload: vi.fn(),
     };
 
@@ -297,7 +297,7 @@ describe('AlbumDetailComponent', () => {
       delete: vi.fn(() => of(void 0)),
     };
     const mediaService = {
-      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
+      buildThumbnailUrl: vi.fn((id: string) => `/api/v1/media/${id}/thumbnail`),
       upload: vi.fn(),
     };
 
@@ -392,7 +392,7 @@ describe('AlbumDetailComponent', () => {
       delete: vi.fn(() => of(void 0)),
     };
     const mediaService = {
-      getThumbnailUrl: vi.fn(() => of('blob:thumb')),
+      buildThumbnailUrl: vi.fn((id: string) => `/api/v1/media/${id}/thumbnail`),
       upload: vi.fn(() =>
         of({
           batch_id: 'b1',

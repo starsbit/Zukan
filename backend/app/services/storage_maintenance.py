@@ -69,14 +69,20 @@ async def cleanup(db, media_ids, root, identity):
                 raise ValueError('Library disconnected; cleanup refused')
             for media, fields in findings:
                 if 'filepath' in fields:
-                    generated_candidates.update(v for v in (media.thumbnail_path, media.poster_path) if v)
+                    generated_candidates.update(
+                        v for v in (media.thumbnail_path, media.poster_path, media.preview_path) if v
+                    )
                     await lifecycle.purge_media_record(media, delete_files=False)
                     deleted.append(str(media.id))
                 elif fields:
                     for field in fields:
                         setattr(media, field, None)
-                        status = 'thumbnail_status' if field == 'thumbnail_path' else 'poster_status'
-                        setattr(media, status, ProcessingStatus.FAILED)
+                        if field == 'preview_path':
+                            media.preview_width = None
+                            media.preview_height = None
+                        else:
+                            status = 'thumbnail_status' if field == 'thumbnail_path' else 'poster_status'
+                            setattr(media, status, ProcessingStatus.FAILED)
                     repaired.append(str(media.id))
                 else:
                     skipped.append(str(media.id))
