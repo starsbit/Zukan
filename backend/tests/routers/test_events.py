@@ -163,7 +163,8 @@ async def test_events_auth_and_cookie_rejection(monkeypatch, tmp_path):
         # Media cookie rejected on /events
         assert (
             await client.get(
-                "/api/v1/events", cookies={MEDIA_COOKIE_NAME: media_tok}
+                "/api/v1/events",
+                headers={"Cookie": f"{MEDIA_COOKIE_NAME}={media_tok}"},
             )
         ).status_code == 401
 
@@ -176,7 +177,7 @@ async def test_events_auth_and_cookie_rejection(monkeypatch, tmp_path):
         assert (
             await client.get(
                 f"/api/v1/media/{uuid.uuid4()}/file",
-                cookies={MEDIA_COOKIE_NAME: events_tok},
+                headers={"Cookie": f"{MEDIA_COOKIE_NAME}={events_tok}"},
             )
         ).status_code == 401
 

@@ -2,6 +2,7 @@ import uuid
 import pytest
 from sqlalchemy import text, inspect
 from backend.app.config import settings
+from backend.app.database.vector import VectorType
 from .conftest import migrate
 
 
@@ -69,6 +70,7 @@ async def test_empty_install_and_second_start(isolated_database):
         }
 
         def schema(c):
+            c.dialect.ischema_names.setdefault("vector", VectorType)
             i = inspect(c)
             for name in (
                 "media",

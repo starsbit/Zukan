@@ -233,14 +233,20 @@ describe('MediaCardComponent', () => {
 
     const surface = fixture.nativeElement.querySelector('.media-card__surface') as HTMLElement;
     expect(surface.style.backgroundColor).toBe('rgb(18, 52, 86)');
+    expect(fixture.nativeElement.querySelector('.media-card__placeholder--shimmer')).not.toBeNull();
 
     FakeIntersectionObserver.instances[0].trigger();
     fixture.detectChanges();
 
     const img = fixture.nativeElement.querySelector('img') as HTMLImageElement;
+    expect(img.classList.contains('media-card__image--loaded')).toBe(false);
+    expect(fixture.nativeElement.querySelector('.media-card__loading-mask')).not.toBeNull();
+
     img.dispatchEvent(new Event('load'));
     fixture.detectChanges();
 
+    expect(img.classList.contains('media-card__image--loaded')).toBe(true);
+    expect(fixture.nativeElement.querySelector('.media-card__loading-mask')).toBeNull();
     expect(surface.style.backgroundColor).toBe('');
   });
 

@@ -94,6 +94,13 @@ async def test_initialize_ml_services_marks_state_ready(monkeypatch):
         return func(*args, **kwargs)
 
     monkeypatch.setattr("backend.app.main.asyncio.to_thread", fake_to_thread)
+    monkeypatch.setattr(
+        "backend.app.main.AsyncSessionLocal",
+        lambda: _session_ctx(SimpleNamespace(scalar=AsyncMock(return_value=None))),
+    )
+    monkeypatch.setattr(
+        "backend.app.workers.media_workers._persist_tagger_status", AsyncMock()
+    )
     monkeypatch.setattr("backend.app.main.load_saved_tagger_backend", AsyncMock(return_value=None))
     monkeypatch.setattr("backend.app.main.tagger.load", lambda: calls.append("tagger.load"))
     monkeypatch.setattr("backend.app.main.ocr_backend.load", lambda: calls.append("ocr_backend.load"))
@@ -121,6 +128,13 @@ async def test_initialize_ml_services_marks_state_failed(monkeypatch):
         return func(*args, **kwargs)
 
     monkeypatch.setattr("backend.app.main.asyncio.to_thread", fake_to_thread)
+    monkeypatch.setattr(
+        "backend.app.main.AsyncSessionLocal",
+        lambda: _session_ctx(SimpleNamespace(scalar=AsyncMock(return_value=None))),
+    )
+    monkeypatch.setattr(
+        "backend.app.workers.media_workers._persist_tagger_status", AsyncMock()
+    )
     monkeypatch.setattr("backend.app.main.load_saved_tagger_backend", AsyncMock(return_value=None))
 
     def fail_load():

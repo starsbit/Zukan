@@ -20,7 +20,11 @@
   (pointerleave)="onPointerRelease($event)"
   (dragstart)="onDragStart($event)"
 >
-  <div class="media-card__surface" [style.background-color]="surfaceBackgroundColor()">
+  <div
+    class="media-card__surface"
+    [class.media-card__surface--loading]="showSurfaceLoadingFallback()"
+    [style.background-color]="surfaceBackgroundColor()"
+  >
     @if (showSelectionControl()) {
       <button
         mat-icon-button
@@ -75,7 +79,9 @@
       ></video>
     } @else if (displayUrl(); as url) {
       <img
+        #previewImage
         class="media-card__image"
+        [class.media-card__image--loaded]="imageLoaded()"
         [src]="url"
         [alt]="media().original_filename ?? media().filename"
         loading="lazy"
@@ -83,15 +89,25 @@
         (load)="onImageLoad()"
         (error)="onImageError()"
       />
+      @if (showLoadingMask()) {
+        <div
+          class="media-card__loading-mask"
+          aria-hidden="true"
+        ></div>
+      }
     } @else {
       <div
         class="media-card__placeholder"
         [class.media-card__placeholder--loading]="isProcessing()"
+        [class.media-card__placeholder--shimmer]="isAwaitingViewport()"
+        [class.media-card__placeholder--has-color]="!!surfaceBackgroundColor()"
       >
         @if (isProcessing()) {
           <span class="media-card__placeholder-spinner" aria-hidden="true"></span>
         }
-        <span>{{ media().metadata.captured_at.slice(0, 10) }}</span>
+        @if (!isAwaitingViewport()) {
+          <span>{{ media().metadata.captured_at.slice(0, 10) }}</span>
+        }
       </div>
     }
 

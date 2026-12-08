@@ -45,6 +45,7 @@ export class MediaCardComponent {
 
   private readonly destroyRef = inject(DestroyRef);
   private readonly host = viewChild.required<ElementRef<HTMLElement>>('card');
+  private readonly previewImage = viewChild<ElementRef<HTMLImageElement>>('previewImage');
   private readonly videoPreview = viewChild<ElementRef<HTMLVideoElement>>('videoPreview');
   private readonly mediaService = inject(MediaService);
   private readonly authService = inject(AuthService, { optional: true });
@@ -164,6 +165,23 @@ export class MediaCardComponent {
   readonly surfaceBackgroundColor = computed(() =>
     !this.imageLoaded() && !this.failed() ? (this.media().dominant_color ?? null) : null,
   );
+  readonly showLoadingMask = computed(
+    () =>
+      !!this.displayUrl() &&
+      !this.imageLoaded() &&
+      !this.failed() &&
+      !this.showVideoPreview(),
+  );
+  readonly showSurfaceLoadingFallback = computed(
+    () => !this.imageLoaded() && !this.failed() && !this.showVideoPreview(),
+  );
+  readonly isAwaitingViewport = computed(
+    () =>
+      !this.displayUrl() &&
+      !this.failed() &&
+      !this.isProcessing() &&
+      !this.media().id.startsWith('optimistic:'),
+  );
 
   private stopObservingVisibility?: () => void;
   private hasRetriedMediaSession = false;
@@ -184,6 +202,18 @@ export class MediaCardComponent {
         this.retryToken.set(0);
         this.imageLoaded.set(false);
         this.failed.set(false);
+      }
+    });
+
+    effect(() => {
+      const url = this.displayUrl();
+      if (!url || this.imageLoaded()) {
+        return;
+      }
+
+      const img = this.previewImage()?.nativeElement;
+      if (img && img.complete && img.naturalWidth > 0) {
+        this.imageLoaded.set(true);
       }
     });
 

@@ -6,10 +6,12 @@ from sqlalchemy.types import UserDefinedType
 class VectorType(UserDefinedType):
     cache_ok = True
 
-    def __init__(self, dimensions: int) -> None:
+    def __init__(self, dimensions: int | None = None) -> None:
         self.dimensions = dimensions
 
     def get_col_spec(self, **_kw) -> str:
+        if self.dimensions is None:
+            return "vector"
         return f"vector({self.dimensions})"
 
     def bind_processor(self, dialect):

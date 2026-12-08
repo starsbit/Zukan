@@ -314,13 +314,13 @@ async def test_scoped_media_cookie_lifecycle_and_asset_auth(
     assert (
         await client.get(
             f"/api/v1/media/{media_id}/preview",
-            cookies={"zukan_media_token": events_cookie},
+            headers={"Cookie": f"zukan_media_token={events_cookie}"},
         )
     ).status_code == 401
     assert (
         await client.get(
             "/api/v1/events",
-            cookies={"zukan_events_token": media_cookie},
+            headers={"Cookie": f"zukan_events_token={media_cookie}"},
         )
     ).status_code == 401
 
@@ -356,6 +356,6 @@ async def test_scoped_media_cookie_lifecycle_and_asset_auth(
     assert (
         await client.get(
             f"/api/v1/media/{media_id}/preview",
-            cookies={"zukan_media_token": media_cookie},
+            headers={"Cookie": f"zukan_media_token={media_cookie}"},
         )
     ).status_code == 401
