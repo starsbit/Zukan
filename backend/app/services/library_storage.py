@@ -1005,7 +1005,7 @@ async def ingest_library(queue=None):
 
 
 async def library_worker(queue=None):
-    last_ingest = 0.0
+    last_ingest: float | None = None
     while True:
         try:
             previous_available = storage_gate.available
@@ -1028,7 +1028,7 @@ async def library_worker(queue=None):
                 storage_gate.available
                 and not settings.demo_mode
                 and interval
-                and (now - last_ingest >= interval)
+                and (last_ingest is None or now - last_ingest >= interval)
                 and not storage_gate.paused
                 and not scan_lock.locked()
             ):

@@ -123,7 +123,9 @@ def test_token_scope_isolation():
 
 
 @pytest.mark.asyncio
-async def test_events_auth_and_cookie_rejection(monkeypatch):
+async def test_events_auth_and_cookie_rejection(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "storage_dir", tmp_path)
+    monkeypatch.setattr(settings, "library_paths_relative", False)
     user = User(
         id=uuid.uuid4(),
         username="owner",

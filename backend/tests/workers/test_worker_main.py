@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 import uuid
@@ -549,7 +550,12 @@ async def test_execute_tag_media_rolls_back_after_precompute_failure(monkeypatch
         "MediaUploadService": lambda db, p, q: upload_service,
     }
 
+    @asynccontextmanager
+    async def _noop_storage_gate(*args, **kwargs):
+        yield
+
     with (
+        patch.object(media_workers.storage_gate, "operation", _noop_storage_gate),
         patch.object(media_workers, "_main_dep", side_effect=lambda name, default: deps.get(name, default)),
         patch.object(media_workers, "TagService", return_value=tag_service),
         patch.object(media_workers, "ProcessingService", return_value=processing_service),

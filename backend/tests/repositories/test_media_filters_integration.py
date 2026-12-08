@@ -184,6 +184,75 @@ async def test_media_filters_explain_uses_search_indexes(db_session, make_media)
         ),
     ])
     await db_session.flush()
+    await db_session.execute(
+        text(
+            """
+            INSERT INTO media (
+                id, filename, original_filename, filepath, file_size, sha256,
+                mime_type, media_type, is_nsfw, is_sensitive, ocr_text, file_status,
+                tagging_status, thumbnail_status, poster_status, captured_at, version
+            )
+            SELECT
+                gen_random_uuid(),
+                'filler_' || gs || '.png',
+                'filler_' || gs || '.png',
+                '/tmp/filler_' || gs || '.png',
+                1,
+                md5('filler_explain_' || gs::text),
+                'image/png',
+                tpl.media_type,
+                false,
+                false,
+                'filler dialogue line ' || gs || ' ' || repeat('y', 60),
+                tpl.file_status,
+                tpl.tagging_status,
+                tpl.thumbnail_status,
+                tpl.poster_status,
+                tpl.captured_at,
+                1
+            FROM generate_series(1, 500) AS gs
+            CROSS JOIN (
+                SELECT media_type, file_status, tagging_status, thumbnail_status, poster_status, captured_at
+                FROM media
+                WHERE id = :media_id
+            ) AS tpl
+            """
+        ),
+        {"media_id": media.id},
+    )
+    await db_session.execute(
+        text(
+            """
+            INSERT INTO tags (name, category, media_count)
+            SELECT 'filler_tag_' || gs, 0, 1
+            FROM generate_series(1, 500) AS gs
+            """
+        )
+    )
+    await db_session.execute(
+        text(
+            """
+            INSERT INTO media_entities (id, media_id, entity_type, name, role, source, confidence)
+            SELECT
+                gen_random_uuid(),
+                m.id,
+                'character',
+                'Filler Character ' || gs || ' ' || repeat('x', 80),
+                'primary',
+                'manual',
+                0.9
+            FROM generate_series(1, 3) AS gs
+            CROSS JOIN media AS m
+            WHERE m.id <> :media_id
+            """
+        ),
+        {"media_id": media.id},
+    )
+    await db_session.execute(text("SELECT gin_clean_pending_list('ix_media_entities_normalized_name_trgm')"))
+    await db_session.execute(text("SELECT gin_clean_pending_list('ix_media_ocr_searchable_trgm')"))
+    await db_session.execute(text("ANALYZE media"))
+    await db_session.execute(text("ANALYZE tags"))
+    await db_session.execute(text("ANALYZE media_entities"))
 
     async def explain(stmt) -> str:
         await db_session.execute(text("SET LOCAL enable_seqscan = off"))

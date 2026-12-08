@@ -8,6 +8,7 @@ on:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     services:
       postgres:
         image: postgres:16-alpine
@@ -36,12 +37,13 @@ jobs:
         run: pip install -r backend/requirements.txt -r backend/requirements-dev.txt
 
       - name: Run tests
-        run: pytest backend/tests
+        run: pytest -v -o faulthandler_timeout=120 backend/tests
         env:
           DATABASE_URL: postgresql+asyncpg://zukan:zukan@localhost:5432/zukan
 
   frontend:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
