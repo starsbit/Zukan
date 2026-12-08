@@ -1,4 +1,5 @@
 import uuid
+from datetime import datetime
 from pydantic import BaseModel, Field, model_validator
 
 
@@ -26,6 +27,20 @@ class BulkResult(BaseModel):
 
 class MediaIdsRequest(BaseModel):
     media_ids: list[uuid.UUID] = Field(min_length=1, max_length=500)
+
+
+# Downloads stream straight from disk, so they can cover far larger selections
+# than the bulk mutation endpoints.
+MAX_DOWNLOAD_ITEMS = 20000
+
+
+class MediaDownloadRequest(BaseModel):
+    media_ids: list[uuid.UUID] = Field(min_length=1, max_length=MAX_DOWNLOAD_ITEMS)
+
+
+class DownloadLinkResponse(BaseModel):
+    url: str = Field(description="Relative URL that streams the ZIP archive without an Authorization header.")
+    expires_at: datetime
 
 
 class TaggingJobQueuedResponse(BaseModel):

@@ -16,7 +16,7 @@ All architectural changes must preserve these deployment and data invariants:
 
 ### Database & Schema (`backend/migrations/`)
 
-- **Alembic `0027_media_previews_and_cleanup`**: Adds nullable `media.preview_path`, `preview_width`, `preview_height`, and `dominant_color` (`String(7)`) columns, and drops the legacy `app_announcements` table, `users.last_seen_announcement_id` column, and `announcement_severity_enum` type.
+- **Alembic `0028_media_previews_and_cleanup`**: Adds nullable `media.preview_path`, `preview_width`, `preview_height`, and `dominant_color` (`String(7)`) columns, and drops the legacy `app_announcements` table, `users.last_seen_announcement_id` column, and `announcement_severity_enum` type.
 
 ### Backend (`backend/app/`)
 
@@ -52,7 +52,7 @@ The roadmap below builds incrementally while respecting PostgreSQL 16 + Alembic,
 
 ### Phase 2 — Media Delivery & Perceived Performance (Completed)
 
-- **Aspect-preserving WebP previews, WebP posters & `dominant_color`**: Delivered via Alembic `0027_media_previews_and_cleanup`, `utils/thumbnails.py`, `GET /api/v1/media/{id}/preview`, and `preview_backfill_worker`, rendering `#rrggbb` placeholders before image decode.
+- **Aspect-preserving WebP previews, WebP posters & `dominant_color`**: Delivered via Alembic `0028_media_previews_and_cleanup`, `utils/thumbnails.py`, `GET /api/v1/media/{id}/preview`, and `preview_backfill_worker`, rendering `#rrggbb` placeholders before image decode.
 - **Scoped `HttpOnly` media cookie & native browser delivery**: Delivered via `zukan_media_token`, `POST /api/v1/auth/media-session`, silent renewal, and direct `<img src>` / `<video src>` elements (removing `BlobUrlCache`), alongside single-owner API cleanup (`app_announcements`, `favorite_count`, `MetadataListScope`).
 - **Optional Nginx `X-Accel-Redirect` (opt-in on production)**: Disabled by default; to enable zero-copy static and byte-range asset offload on production, mount the library read-only at `/library` inside the `frontend` Nginx container and set `X_ACCEL_REDIRECT_ENABLED=true` (and optionally `X_ACCEL_REDIRECT_PREFIX=/internal-library`) on the `api` service.
 

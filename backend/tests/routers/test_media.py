@@ -2,7 +2,6 @@ from __future__ import annotations
 import errno
 import json
 from datetime import datetime, timezone
-import io
 from types import SimpleNamespace
 import uuid
 from fastapi import HTTPException
@@ -557,12 +556,82 @@ def test_download_media_contract(api_client, monkeypatch):
         return [{"filepath": "/tmp/a", "filename": "a.webp", "original_filename": "a.webp"}]
 
     monkeypatch.setattr(MediaQueryService, "get_downloadable_media", _fake_downloadables)
-    monkeypatch.setattr("backend.app.routers.media.zip_media", lambda rows: io.BytesIO(b"zip-bytes"))
+    monkeypatch.setattr("backend.app.routers.media.iter_zip_media", lambda rows, **kw: iter([b"zip-", b"bytes"]))
+    monkeypatch.setattr("backend.app.routers.media.build_download_metadata", _no_metadata)
 
     response = api_client.post("/api/v1/media/download", json={"media_ids": [str(uuid.uuid4())]})
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/zip")
+    assert response.content == b"zip-bytes"
+
+
+def test_download_media_accepts_more_than_bulk_limit(api_client, monkeypatch):
+    seen = {}
+
+    async def _fake_downloadables(self, user, media_ids):
+        seen["count"] = len(media_ids)
+        return []
+
+    monkeypatch.setattr(MediaQueryService, "get_downloadable_media", _fake_downloadables)
+    monkeypatch.setattr("backend.app.routers.media.iter_zip_media", lambda rows, **kw: iter([b"z"]))
+    monkeypatch.setattr("backend.app.routers.media.build_download_metadata", _no_metadata)
+
+    ids = [str(uuid.uuid4()) for _ in range(640)]
+    response = api_client.post("/api/v1/media/download", json={"media_ids": ids})
+
+    assert response.status_code == 200
+    assert seen["count"] == 640
+
+
+def test_download_link_roundtrip(api_client, monkeypatch):
+    from backend.app.services.auth import AuthService
+    from backend.app.services.download_links import clear_download_links
+
+    clear_download_links()
+    requested = [str(uuid.uuid4()) for _ in range(3)]
+    calls = []
+    link_user = SimpleNamespace(id=uuid.uuid4())
+
+    async def _fake_downloadables(self, user, media_ids):
+        calls.append([str(m) for m in media_ids])
+        return [{"filepath": "/tmp/a", "filename": "a.webp"}]
+
+    async def _fake_get_user(self, user_id):
+        return link_user
+
+    monkeypatch.setattr(MediaQueryService, "get_downloadable_media", _fake_downloadables)
+    monkeypatch.setattr(AuthService, "get_user_by_id", _fake_get_user)
+    monkeypatch.setattr("backend.app.routers.media.iter_zip_media", lambda rows, **kw: iter([b"zip-bytes"]))
+    monkeypatch.setattr("backend.app.routers.media.build_download_metadata", _no_metadata)
+
+    created = api_client.post("/api/v1/media/download-links", json={"media_ids": requested})
+    assert created.status_code == 201
+    url = created.json()["url"]
+    assert url.startswith("/api/v1/media/download-links/")
+
+    response = api_client.get(url)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/zip")
+    assert "attachment" in response.headers["content-disposition"]
+    assert response.content == b"zip-bytes"
+    assert calls[-1] == requested
+
+    missing = api_client.get("/api/v1/media/download-links/not-a-token")
+    assert missing.status_code == 404
+    clear_download_links()
+
+
+def test_download_link_expires(monkeypatch):
+    from backend.app.services import download_links
+
+    download_links.clear_download_links()
+    token, _ = download_links.issue_download_link(uuid.uuid4(), [uuid.uuid4()])
+    assert download_links.resolve_download_link(token) is not None
+    now = download_links.time.time()
+    monkeypatch.setattr(download_links.time, "time", lambda: now + download_links.DOWNLOAD_LINK_TTL_SECONDS + 1)
+    assert download_links.resolve_download_link(token) is None
+
 
 def test_get_media_contract(api_client, monkeypatch):
     media_id = uuid.uuid4()
@@ -981,3 +1050,7 @@ def test_media_asset_path_returns_503_and_invalidates_gate_when_storage_drops_un
     assert exc_404.value.status_code == 404
     assert gate.available is True
     assert gate._read_cache_key == (tmp_path, "id-1", None)
+
+
+async def _no_metadata(db, rows):
+    return {}

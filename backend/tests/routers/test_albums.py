@@ -28,7 +28,7 @@ def _album_payload(album_id: str, owner_id: str, name: str = "Favorites") -> dic
 def test_create_album_contract(api_client, monkeypatch):
     owner_id = str(uuid.uuid4())
 
-    async def _fake_create(self, user, name, description):
+    async def _fake_create(self, user, name, description, is_nsfw=False):
         return _album_payload(str(uuid.uuid4()), owner_id, name)
 
     monkeypatch.setattr(AlbumService, "create_album", _fake_create)
@@ -146,9 +146,14 @@ def test_download_album_contract(api_client, monkeypatch):
         return (SimpleNamespace(name="My Album"), [{"filepath": "/tmp/a", "filename": "a.webp", "original_filename": "a.webp"}])
 
     monkeypatch.setattr(AlbumService, "get_album_download_media", _fake_download)
-    monkeypatch.setattr("backend.app.routers.albums.zip_media", lambda rows: io.BytesIO(b"zip-bytes"))
+    monkeypatch.setattr("backend.app.routers.albums.iter_zip_media", lambda rows, **kw: iter([b"zip-bytes"]))
+    monkeypatch.setattr("backend.app.routers.albums.build_download_metadata", _no_metadata)
 
     response = api_client.get(f"/api/v1/albums/{uuid.uuid4()}/download")
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/zip")
+
+
+async def _no_metadata(db, rows):
+    return {}

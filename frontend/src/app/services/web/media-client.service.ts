@@ -15,7 +15,7 @@ import {
   NsfwFilter,
   SensitiveFilter,
 } from '../../models/media';
-import { BulkResult, MediaIdsRequest } from '../../models/common';
+import { BulkResult, DownloadLinkResponse, MediaIdsRequest } from '../../models/common';
 import {
   BatchUploadResponse,
   TaggingJobQueuedResponse,
@@ -235,6 +235,15 @@ export class MediaClientService {
     return this.http.post(`${this.base}/api/v1/media/download`, body, {
       responseType: 'blob',
     });
+  }
+
+  createDownloadLink(body: MediaIdsRequest): Observable<DownloadLinkResponse> {
+    return this.http.post<DownloadLinkResponse>(`${this.base}/api/v1/media/download-links`, body);
+  }
+
+  /** Absolute URL for a path returned by the API (e.g. a download link). */
+  apiUrl(path: string): string {
+    return `${this.base}${path}`;
   }
 
   getTimeline(p: MediaTimelineParams = {}): Observable<MediaTimeline> {

@@ -3,9 +3,14 @@ import { TestBed } from '@angular/core/testing';
 import { HttpClient, provideHttpClient, withInterceptors } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideRouter, Router } from '@angular/router';
-import { authInterceptor } from './auth.interceptor';
+import { authInterceptor, isAccessTokenExpired } from './auth.interceptor';
 import { AuthStore, LOCAL_STORAGE, SESSION_STORAGE } from '../services/web/auth.store';
 import { API_BASE_URL } from '../services/web/api.config';
+
+function jwt(exp: number): string {
+  const b64 = (o: object) => btoa(JSON.stringify(o)).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
+  return `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub: 'u', exp })}.sig`;
+}
 
 const mockTokens = { access_token: 'new-at', refresh_token: 'new-rt', token_type: 'bearer' };
 
@@ -254,5 +259,47 @@ describe('authInterceptor', () => {
     expect(authStore.getAccessToken()).toBe('new-at');
     expect(authStore.getRefreshToken()).toBe('new-rt');
     expect(navigateSpy).not.toHaveBeenCalled();
+  });
+
+  describe('expired access token', () => {
+    const now = () => Math.floor(Date.now() / 1000);
+
+    it('isAccessTokenExpired detects past, future and non-JWT tokens', () => {
+      expect(isAccessTokenExpired(jwt(now() - 60))).toBe(true);
+      expect(isAccessTokenExpired(jwt(now() + 10))).toBe(true);
+      expect(isAccessTokenExpired(jwt(now() + 3600))).toBe(false);
+      expect(isAccessTokenExpired('opaque-token')).toBe(false);
+      expect(isAccessTokenExpired('a.%%%.c')).toBe(false);
+    });
+
+    it('refreshes once before sending concurrent requests, never sending the dead token', () => {
+      authStore.setTokens({ access_token: jwt(now() - 60), refresh_token: 'valid-rt', token_type: 'bearer' }, false);
+
+      http.get('/api/v1/media/a/file').subscribe();
+      http.get('/api/v1/media/b/file').subscribe();
+      http.get('/api/v1/media/c/file').subscribe();
+
+      httpMock.expectNone(r => r.url.startsWith('/api/v1/media/'));
+      const refreshReq = httpMock.expectOne('/api/v1/auth/refresh');
+      refreshReq.flush(mockTokens);
+
+      for (const id of ['a', 'b', 'c']) {
+        const req = httpMock.expectOne(`/api/v1/media/${id}/file`);
+        expect(req.request.headers.get('Authorization')).toBe('Bearer new-at');
+        req.flush({});
+      }
+    });
+
+    it('sends a still-valid JWT without refreshing', () => {
+      const valid = jwt(now() + 3600);
+      authStore.setTokens({ access_token: valid, refresh_token: 'valid-rt', token_type: 'bearer' }, false);
+
+      http.get('/api/v1/media').subscribe();
+
+      httpMock.expectNone('/api/v1/auth/refresh');
+      const req = httpMock.expectOne('/api/v1/media');
+      expect(req.request.headers.get('Authorization')).toBe(`Bearer ${valid}`);
+      req.flush([]);
+    });
   });
 });

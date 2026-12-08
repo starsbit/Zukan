@@ -4,17 +4,20 @@ import { MatButtonModule } from '@angular/material/button';
 import { MAT_DIALOG_DATA, MatDialogModule, MatDialogRef } from '@angular/material/dialog';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
+import { MatSlideToggleModule } from '@angular/material/slide-toggle';
 
 export interface AlbumFormDialogData {
   title: string;
   confirmLabel: string;
   initialName?: string;
   initialDescription?: string | null;
+  initialIsNsfw?: boolean;
 }
 
 export interface AlbumFormDialogValue {
   name: string;
   description: string | null;
+  is_nsfw: boolean;
 }
 
 @Component({
@@ -25,6 +28,7 @@ export interface AlbumFormDialogValue {
     MatDialogModule,
     MatFormFieldModule,
     MatInputModule,
+    MatSlideToggleModule,
   ],
   templateUrl: './album-form-dialog.component.html',
   styleUrl: './album-form-dialog.component.scss',
@@ -38,6 +42,7 @@ export class AlbumFormDialogComponent {
   readonly form = this.fb.nonNullable.group({
     name: [this.data.initialName ?? '', [Validators.required, Validators.maxLength(255)]],
     description: [this.data.initialDescription ?? '', [Validators.maxLength(1000)]],
+    is_nsfw: [this.data.initialIsNsfw ?? false],
   });
 
   save(): void {
@@ -46,10 +51,11 @@ export class AlbumFormDialogComponent {
       return;
     }
 
-    const { name, description } = this.form.getRawValue();
+    const { name, description, is_nsfw } = this.form.getRawValue();
     this.dialogRef.close({
       name: name.trim(),
       description: description.trim() || null,
+      is_nsfw,
     });
   }
 }

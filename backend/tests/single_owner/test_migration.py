@@ -13,7 +13,7 @@ async def test_empty_install_and_second_start(isolated_database):
         assert await db.scalar(text("SELECT count(*) FROM users")) == 0
         assert (
             await db.scalar(text("SELECT version_num FROM alembic_version"))
-            == "0027_media_previews_and_cleanup"
+            == "0028_media_previews_and_cleanup"
         )
 
         def schema(c):
@@ -43,6 +43,10 @@ async def test_empty_install_and_second_start(isolated_database):
                 "preview_height",
                 "dominant_color",
             }.issubset(x["name"] for x in i.get_columns("media"))
+            assert "is_nsfw" in {x["name"] for x in i.get_columns("albums")}
+            assert "ix_album_media_media_id" in {
+                x["name"] for x in i.get_indexes("album_media")
+            }
             assert "app_announcements" not in set(i.get_table_names())
             assert not any(
                 t.startswith(("album_share", "gacha_", "trade_", "user_collection"))

@@ -4,8 +4,8 @@ from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
-revision = "0027_media_previews_and_cleanup"
-down_revision = "0026_library_ingest"
+revision: str = "0028_media_previews_and_cleanup"
+down_revision: str | None = "0027_album_nsfw"
 branch_labels = None
 depends_on = None
 

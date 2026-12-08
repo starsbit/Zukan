@@ -94,7 +94,8 @@ def test_list_filters_ignore_include_in_demo(demo_mode):
     stmt = media_filters.apply_nsfw_list_filter(select(Media.id), user, NsfwFilter.INCLUDE)
     stmt = media_filters.apply_sensitive_list_filter(stmt, user, SensitiveFilter.ONLY)
     sql = _compiled(stmt)
-    assert "coalesce(media.is_nsfw_override, media.is_nsfw) IS false" in sql
+    assert "(coalesce(media.is_nsfw_override, media.is_nsfw) OR media.id IN" in sql
+    assert "albums.is_nsfw)) IS false" in sql
     assert "coalesce(media.is_sensitive_override, media.is_sensitive) IS false" in sql
     assert "IS true" not in sql
 

@@ -559,15 +559,26 @@ export class MediaBrowserComponent {
     }
 
     this.mediaService
-      .download(ids)
+      .createDownloadUrl(ids)
       .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((blob) => {
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = 'media.zip';
-        a.click();
-        URL.revokeObjectURL(url);
+      .subscribe({
+        next: (url) => {
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'media.zip';
+          a.rel = 'noopener';
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          this.snackBar.open(
+            `Downloading ${ids.length} item${ids.length === 1 ? '' : 's'} as ZIP.`,
+            'Close',
+            { duration: 4000 },
+          );
+        },
+        error: () => {
+          this.snackBar.open('Could not start the ZIP download.', 'Close', { duration: 5000 });
+        },
       });
   }
 

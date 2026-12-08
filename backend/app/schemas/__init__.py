@@ -40,6 +40,8 @@ from .bulk import (
     MediaBatchUpdate,
     MediaEntityBatchUpdate,
     MediaIdsRequest,
+    MediaDownloadRequest,
+    DownloadLinkResponse,
     TaggingJobQueuedResponse,
 )
 from .media import (
@@ -176,6 +178,8 @@ __all__ = [
     "MediaDetail",
     "MediaEntityBatchUpdate",
     "MediaIdsRequest",
+    "MediaDownloadRequest",
+    "DownloadLinkResponse",
     "MediaListState",
     "MediaMetadata",
     "MediaMetadataFilter",

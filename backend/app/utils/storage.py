@@ -196,37 +196,140 @@ def delete_file(filepath: str) -> None:
     _remove_media_paths(primary, *extras)
 
 
+class _ZipSink(io.RawIOBase):
+    """Unseekable write target: zipfile then emits data descriptors, so the
+    archive can be streamed while it is being built."""
+
+    def __init__(self) -> None:
+        self._chunks: list[bytes] = []
+        self._pending = 0
+        self._pos = 0
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, b) -> int:
+        data = bytes(b)
+        self._chunks.append(data)
+        self._pending += len(data)
+        self._pos += len(data)
+        return len(data)
+
+    def tell(self) -> int:
+        return self._pos
+
+    @property
+    def pending(self) -> int:
+        return self._pending
+
+    def drain(self) -> bytes:
+        data = b"".join(self._chunks)
+        self._chunks.clear()
+        self._pending = 0
+        return data
+
+
+ZIP_STREAM_CHUNK = 1024 * 1024
+
+
+METADATA_ARCHIVE_NAME = "metadata.json"
+
+
+def _unique_archive_names(rows: list[Media], reserved: tuple[str, ...] = ()):
+    seen: dict[str, int] = {name: 0 for name in reserved}
+    for media in rows:
+        name = media.filename
+        if name in seen:
+            seen[name] += 1
+            stem, _, ext = name.rpartition(".")
+            name = f"{stem}_{seen[name]}.{ext}" if ext else f"{name}_{seen[name]}"
+        else:
+            seen[name] = 0
+        yield media, name
+
+
+def iter_zip_media(
+    rows: list[Media],
+    chunk_size: int = ZIP_STREAM_CHUNK,
+    metadata: dict | None = None,
+):
+    """Yield a ZIP archive of ``rows`` chunk by chunk.
+
+    Nothing is buffered beyond ``chunk_size`` per file, so the first bytes go
+    out immediately and memory stays flat no matter how large the selection is.
+    It is a sync generator: StreamingResponse runs it in the threadpool.
+
+    With ``metadata`` (media id -> dict), a ``metadata.json`` describing every
+    file in the archive is written last, keyed by its name inside the ZIP.
+    """
+    sink = _ZipSink()
+    reserved = (METADATA_ARCHIVE_NAME,) if metadata is not None else ()
+    written: list[tuple[Media, str]] = []
+    missing: list[Media] = []
+    with zipfile.ZipFile(
+        sink, "w", compression=zipfile.ZIP_STORED, allowZip64=True
+    ) as zf:
+        for media, name in _unique_archive_names(rows, reserved):
+            path = resolve_media_path(media.filepath)
+            try:
+                src = open(path, "rb")
+            except FileNotFoundError:
+                filesystem_for_path(path).snapshot()
+                missing.append(media)
+                continue
+            with src:
+                zinfo = zipfile.ZipInfo.from_file(path, arcname=name)
+                zinfo.compress_type = zipfile.ZIP_STORED
+                with zf.open(zinfo, "w") as dest:
+                    while chunk := src.read(chunk_size):
+                        dest.write(chunk)
+                        if sink.pending >= chunk_size:
+                            yield sink.drain()
+            written.append((media, name))
+            if sink.pending >= chunk_size:
+                yield sink.drain()
+        if metadata is not None:
+            zf.writestr(
+                METADATA_ARCHIVE_NAME,
+                _metadata_document(written, missing, metadata),
+                compress_type=zipfile.ZIP_DEFLATED,
+            )
+    if tail := sink.drain():
+        yield tail
+
+
+def _metadata_document(written, missing, metadata: dict) -> str:
+    import json
+    from datetime import UTC, datetime
+
+    items = []
+    for media, name in written:
+        entry = {"file": name, "filename": media.filename}
+        entry.update(metadata.get(media.id) or {"id": str(media.id)})
+        items.append(entry)
+    document = {
+        "generator": "zukan",
+        "generated_at": datetime.now(UTC).isoformat(),
+        "count": len(items),
+        "items": items,
+    }
+    if missing:
+        document["missing"] = [
+            {"id": str(m.id), "filename": m.filename} for m in missing
+        ]
+    return json.dumps(document, ensure_ascii=False, indent=2)
+
+
 def zip_media(rows: list[Media]) -> BinaryIO:
+    """Build the whole archive into a (spooled) temporary file."""
     buf = tempfile.SpooledTemporaryFile(
         max_size=8 * 1024 * 1024, dir=settings.processing_temp_dir
     )
     try:
-        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
-            seen: dict[str, int] = {}
-            for media in rows:
-                name = media.filename
-                if name in seen:
-                    seen[name] += 1
-                    stem, _, ext = name.rpartition(".")
-                    name = (
-                        f"{stem}_{seen[name]}.{ext}" if ext else f"{name}_{seen[name]}"
-                    )
-                else:
-                    seen[name] = 0
-                try:
-                    zf.write(resolve_media_path(media.filepath), arcname=name)
-                except FileNotFoundError:
-                    filesystem_for_path(resolve_media_path(media.filepath)).snapshot()
+        for chunk in iter_zip_media(rows):
+            buf.write(chunk)
         buf.seek(0)
         return buf
     except BaseException:
         buf.close()
         raise
-
-
-def stream_archive(archive):
-    try:
-        while chunk := archive.read(1024 * 1024):
-            yield chunk
-    finally:
-        archive.close()

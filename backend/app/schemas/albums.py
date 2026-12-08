@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 class AlbumCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     description: str | None = None
+    is_nsfw: bool = False
 
     model_config = {
         "json_schema_extra": {
@@ -21,6 +22,7 @@ class AlbumUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = None
     cover_media_id: uuid.UUID | None = None
+    is_nsfw: bool | None = None
     version: int | None = Field(default=None, description="Current version of the resource for optimistic locking.")
 
     model_config = {
@@ -44,6 +46,7 @@ class AlbumRead(BaseModel):
     description: str | None = None
     cover_media_id: uuid.UUID | None = None
     preview_media: list[AlbumPreviewMedia] = Field(default_factory=list)
+    is_nsfw: bool = False
     media_count: int = 0
     version: int
     created_at: datetime

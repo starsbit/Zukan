@@ -75,6 +75,7 @@ export class AlbumComponent {
       this.albumStore.create({
         name: value.name,
         description: value.description,
+        is_nsfw: value.is_nsfw,
       }).pipe(takeUntilDestroyed(this.destroyRef)).subscribe();
     });
   }
@@ -86,6 +87,7 @@ export class AlbumComponent {
         confirmLabel: 'Save',
         initialName: album.name,
         initialDescription: album.description,
+        initialIsNsfw: album.is_nsfw ?? false,
       },
       maxWidth: '560px',
       width: '100%',
@@ -99,8 +101,14 @@ export class AlbumComponent {
       this.albumStore.update(album.id, {
         name: value.name,
         description: value.description,
+        is_nsfw: value.is_nsfw,
         version: album.version,
-      }).pipe(takeUntilDestroyed(this.destroyRef)).subscribe();
+      }).pipe(takeUntilDestroyed(this.destroyRef)).subscribe(() => {
+        if (value.is_nsfw !== (album.is_nsfw ?? false)) {
+          // NSFW albums drop out of (or come back into) the filtered list.
+          this.albumStore.load().pipe(takeUntilDestroyed(this.destroyRef)).subscribe();
+        }
+      });
     });
   }
 

@@ -255,6 +255,70 @@ def test_zip_media_handles_duplicates_and_missing_files(tmp_path):
     assert names == ["dup.jpg", "dup_1.jpg"]
 
 
+def test_iter_zip_media_streams_large_files_in_chunks(tmp_path):
+    from backend.app.utils.storage import iter_zip_media
+
+    payloads = {}
+    rows = []
+    for i in range(3):
+        data = bytes([i]) * (300 * 1024 + i)
+        path = tmp_path / f"f{i}.png"
+        path.write_bytes(data)
+        payloads[f"f{i}.png"] = data
+        rows.append(SimpleNamespace(filepath=str(path), filename=f"f{i}.png"))
+
+    chunks = list(iter_zip_media(rows, chunk_size=64 * 1024))
+
+    assert len(chunks) > 3
+    assert max(len(c) for c in chunks) < 200 * 1024
+    with ZipFile(io.BytesIO(b"".join(chunks))) as zf:
+        assert zf.testzip() is None
+        assert {n: zf.read(n) for n in zf.namelist()} == payloads
+
+
+def test_iter_zip_media_writes_metadata_json(tmp_path):
+    import json
+    import uuid as _uuid
+    from backend.app.utils.storage import iter_zip_media
+
+    rows = []
+    for name in ("metadata.json", "a.png", "a.png"):
+        path = tmp_path / f"{_uuid.uuid4()}.bin"
+        path.write_bytes(b"x")
+        rows.append(SimpleNamespace(id=_uuid.uuid4(), filepath=str(path), filename=name))
+    gone = SimpleNamespace(id=_uuid.uuid4(), filepath=str(tmp_path / "gone.png"), filename="gone.png")
+    meta = {rows[1].id: {"id": str(rows[1].id), "tags": ["1girl"], "series": ["fate"]}}
+
+    data = b"".join(iter_zip_media(rows + [gone], metadata=meta))
+
+    with ZipFile(io.BytesIO(data)) as zf:
+        assert sorted(zf.namelist()) == ["a.png", "a_1.png", "metadata.json", "metadata_1.json"]
+        doc = json.loads(zf.read("metadata.json"))
+    assert doc["count"] == 3
+    by_file = {item["file"]: item for item in doc["items"]}
+    assert by_file["a.png"]["tags"] == ["1girl"]
+    assert by_file["a.png"]["series"] == ["fate"]
+    assert by_file["metadata_1.json"]["id"] == str(rows[0].id)
+    assert doc["missing"] == [{"id": str(gone.id), "filename": "gone.png"}]
+
+
+def test_iter_zip_media_without_metadata_has_no_metadata_file(tmp_path):
+    from backend.app.utils.storage import iter_zip_media
+
+    path = tmp_path / "a.png"
+    path.write_bytes(b"x")
+    data = b"".join(iter_zip_media([SimpleNamespace(filepath=str(path), filename="a.png")]))
+    with ZipFile(io.BytesIO(data)) as zf:
+        assert zf.namelist() == ["a.png"]
+
+
+def test_iter_zip_media_empty_selection_is_valid_zip():
+    from backend.app.utils.storage import iter_zip_media
+
+    with ZipFile(io.BytesIO(b"".join(iter_zip_media([])))) as zf:
+        assert zf.namelist() == []
+
+
 def test_ffmpeg_available_returns_bool():
     assert isinstance(ffmpeg_available(), bool)
 

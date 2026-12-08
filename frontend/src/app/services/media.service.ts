@@ -14,7 +14,7 @@ import {
   MediaUpdate,
 } from '../models/media';
 import { BatchUploadResponse, TaggingJobQueuedResponse, UrlIngestRequest } from '../models/uploads';
-import { BulkResult } from '../models/common';
+import { BulkResult, DownloadLinkResponse } from '../models/common';
 import { CharacterSuggestion, SeriesSuggestion } from '../models/tags';
 import {
   LibraryClassificationFeedbackBulkCreate,
@@ -103,6 +103,17 @@ export class MediaService {
 
   download(ids: string[]): Observable<Blob> {
     return this.client.download({ media_ids: ids });
+  }
+
+  /**
+   * Resolve a short-lived link that streams a ZIP of the given media. The
+   * browser downloads it natively (progress, straight to disk) instead of
+   * buffering the whole archive in memory as a Blob.
+   */
+  createDownloadUrl(ids: string[]): Observable<string> {
+    return this.client
+      .createDownloadLink({ media_ids: ids })
+      .pipe(map((link: DownloadLinkResponse) => this.client.apiUrl(link.url)));
   }
 
   queueTaggingJob(id: string): Observable<TaggingJobQueuedResponse> {

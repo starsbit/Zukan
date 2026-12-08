@@ -58,8 +58,10 @@ class AlbumService:
         reads = await self._build_album_reads([album], user)
         return reads[0]
 
-    async def create_album(self, user, name: str, description: str | None) -> AlbumRead:
-        album = Album(name=name, description=description)
+    async def create_album(
+        self, user, name: str, description: str | None, is_nsfw: bool = False
+    ) -> AlbumRead:
+        album = Album(name=name, description=description, is_nsfw=is_nsfw)
         self._db.add(album)
         await self._db.commit()
         await self._db.refresh(album)
@@ -80,10 +82,11 @@ class AlbumService:
         sort_order: str = "desc",
     ) -> AlbumListResponse:
         sort_col = Album.name if sort_by == "name" else Album.created_at
-        albums_repo = AlbumRepository(self._db)
         stmt = select(Album)
+        if hides_nsfw(user):
+            stmt = stmt.where(Album.is_nsfw.is_(False))
         total = (
-            await self._db.execute(select(func.count()).select_from(Album))
+            await self._db.execute(select(func.count()).select_from(stmt.subquery()))
         ).scalar_one()
         if after:
             value_type = "str" if sort_by == "name" else "datetime"
@@ -140,6 +143,8 @@ class AlbumService:
             album.name = body.name
         if "description" in body.model_fields_set:
             album.description = body.description
+        if "is_nsfw" in body.model_fields_set and body.is_nsfw is not None:
+            album.is_nsfw = body.is_nsfw
         if "cover_media_id" in body.model_fields_set:
             if body.cover_media_id is not None:
                 exists = await albums_repo.get_album_media_item(album_id, body.cover_media_id)
@@ -168,7 +173,6 @@ class AlbumService:
         page_size: int,
     ) -> MediaCursorPage:
         await self.get_album_for_user(album_id, user)
-        media_repo = MediaRepository(self._db)
         stmt = (
             select(Media, AlbumMedia.position)
             .options(selectinload(Media.media_tags).selectinload(MediaTag.tag))
@@ -307,14 +311,19 @@ class AlbumService:
         repo = AlbumRepository(self._db)
         ids = [album.id for album in albums]
         counts = await self._count_media_for_albums(ids)
-        previews = await repo.get_album_preview_media_ids(ids)
+        hide = {"hide_nsfw": hides_nsfw(user), "hide_sensitive": hides_sensitive(user)}
+        previews = await repo.get_album_preview_media_ids(ids, **hide)
+        cover_ids = [a.cover_media_id for a in albums if a.cover_media_id is not None]
+        visible_covers = await repo.get_visible_media_ids(cover_ids, **hide)
         return [
             AlbumRead(
                 id=a.id,
                 name=a.name,
                 description=a.description,
-                cover_media_id=a.cover_media_id,
+                # A cover the viewer may not see falls back to the filtered previews.
+                cover_media_id=a.cover_media_id if a.cover_media_id in visible_covers else None,
                 preview_media=[AlbumPreviewMedia(id=m) for m in previews.get(a.id, [])],
+                is_nsfw=bool(getattr(a, "is_nsfw", False)),
                 media_count=counts.get(a.id, 0),
                 version=a.version,
                 created_at=a.created_at,
