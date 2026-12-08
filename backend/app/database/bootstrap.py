@@ -12,6 +12,8 @@ from backend.app.config import settings
 
 logger = logging.getLogger("backend.app.database.bootstrap")
 MIGRATION_ADVISORY_LOCK_ID = 1515544914
+MIGRATION_LOCK_POLL_SECONDS = 1.0
+MIGRATION_LOCK_LOG_SECONDS = 30.0
 
 
 async def init_db():
@@ -20,14 +22,12 @@ async def init_db():
     logger.info("Database migration bootstrap started")
     parsed_url = make_url(settings.database_url)
     if parsed_url.get_backend_name() == "postgresql":
-        lock_engine = create_async_engine(settings.database_url, poolclass=NullPool)
+        lock_engine = create_async_engine(
+            settings.database_url, poolclass=NullPool, isolation_level="AUTOCOMMIT"
+        )
         try:
             async with lock_engine.connect() as conn:
-                await conn.execute(
-                    text("SELECT pg_advisory_lock(:lock_id)"),
-                    {"lock_id": MIGRATION_ADVISORY_LOCK_ID},
-                )
-                await conn.commit()
+                await _acquire_migration_lock(conn)
                 try:
                     await asyncio.to_thread(_upgrade_to_head)
                 finally:
@@ -35,7 +35,6 @@ async def init_db():
                         text("SELECT pg_advisory_unlock(:lock_id)"),
                         {"lock_id": MIGRATION_ADVISORY_LOCK_ID},
                     )
-                    await conn.commit()
         finally:
             await lock_engine.dispose()
     else:
@@ -44,6 +43,40 @@ async def init_db():
         "Database migration bootstrap finished in %.2fs",
         time.perf_counter() - started_at,
     )
+
+
+async def _acquire_migration_lock(
+    conn,
+    *,
+    poll_interval: float = MIGRATION_LOCK_POLL_SECONDS,
+    log_interval: float = MIGRATION_LOCK_LOG_SECONDS,
+) -> None:
+    """Take the migration advisory lock without holding a snapshot while waiting.
+
+    A blocking ``pg_advisory_lock`` keeps its statement (and snapshot) open for the
+    whole wait. When another process (api vs. worker) holds the lock and runs a
+    ``CREATE INDEX CONCURRENTLY`` migration, that index build waits for every older
+    snapshot to finish, including ours, so both processes wait on each other forever.
+    Polling ``pg_try_advisory_lock`` on an autocommit connection returns at once and
+    leaves the session idle between attempts.
+    """
+    started_at = time.perf_counter()
+    last_log = started_at
+    while True:
+        locked = await conn.scalar(
+            text("SELECT pg_try_advisory_lock(:lock_id)"),
+            {"lock_id": MIGRATION_ADVISORY_LOCK_ID},
+        )
+        if locked:
+            return
+        now = time.perf_counter()
+        if now - last_log >= log_interval:
+            logger.info(
+                "Waiting for another process to finish database migrations (%.0fs)",
+                now - started_at,
+            )
+            last_log = now
+        await asyncio.sleep(poll_interval)
 
 
 def _upgrade_to_head() -> None:
