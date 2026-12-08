@@ -4,9 +4,11 @@ from datetime import datetime
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    Computed,
     DateTime,
     Enum,
     Float,
+    Index,
     Integer,
     String,
     Text,
@@ -42,6 +44,14 @@ class ProcessingStatus(str, enum.Enum):
 
 class Media(Base):
     __tablename__ = "media"
+    __table_args__ = (
+        Index(
+            "ix_media_ocr_searchable_trgm",
+            "ocr_searchable",
+            postgresql_using="gin",
+            postgresql_ops={"ocr_searchable": "gin_trgm_ops"},
+        ),
+    )
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), primary_key=True, default=uuid.uuid4
     )
@@ -95,6 +105,14 @@ class Media(Base):
     dominant_color: Mapped[str | None] = mapped_column(String(7), nullable=True)
     ocr_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     ocr_text_override: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ocr_searchable: Mapped[str] = mapped_column(
+        Text,
+        Computed(
+            "lower(coalesce(nullif(ocr_text_override, ''), ocr_text, ''))",
+            persisted=True,
+        ),
+        nullable=False,
+    )
     metadata_review_dismissed: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false", index=True
     )

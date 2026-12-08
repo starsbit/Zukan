@@ -1,7 +1,7 @@
 from __future__ import annotations
 import asyncio
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from backend.app.models.relations import MediaEntity, MediaEntityType, MediaExternalRef, OwnedEntity
 from backend.app.repositories.relations import MediaEntityRepository, MediaExternalRefRepository, OwnedEntityRepository
@@ -71,7 +71,7 @@ async def test_entity_suggestions_match_name_on_token_boundaries(db_session, mak
 
 @pytest.mark.asyncio
 async def test_owned_entity_preserves_tagger_slug_apostrophe(db_session, make_user):
-    viewer = await make_user()
+    await make_user()
     repo = OwnedEntityRepository(db_session)
     entity = await repo.get_or_create(entity_type=MediaEntityType.character, name="jeanne_d'arc_(fate)")
     assert entity.name == "jeanne_d'arc_(fate)"
@@ -79,7 +79,7 @@ async def test_owned_entity_preserves_tagger_slug_apostrophe(db_session, make_us
 
 @pytest.mark.asyncio
 async def test_add_media_entities_dedupes_names_by_normalized_value(db_session, make_user, make_media):
-    viewer = await make_user()
+    await make_user()
     media = await make_media()
     await MediaEntityRepository(db_session).add_media_entities(media, entity_type=MediaEntityType.character, names=['Kazuki Kazami', 'Kazuki_Kazami', 'kazuki   kazami'], source='manual')
     media_entities = (await db_session.execute(select(MediaEntity).where(MediaEntity.media_id == media.id, MediaEntity.entity_type == MediaEntityType.character))).scalars().all()
@@ -89,7 +89,7 @@ async def test_add_media_entities_dedupes_names_by_normalized_value(db_session, 
 
 @pytest.mark.asyncio
 async def test_replace_media_entities_dedupes_names_by_normalized_value(db_session, make_user, make_media):
-    viewer = await make_user()
+    await make_user()
     media = await make_media()
     await MediaEntityRepository(db_session).replace_media_entities(media, entity_creates=[EntityCreate(entity_type=MediaEntityType.character, name='Kazuki Kazami', role='primary'), EntityCreate(entity_type=MediaEntityType.character, name='Kazuki_Kazami', role='primary'), EntityCreate(entity_type=MediaEntityType.series, name='Grisaia no Kajitsu', role='primary')], source='manual')
     media_entities = (await db_session.execute(select(MediaEntity).where(MediaEntity.media_id == media.id).order_by(MediaEntity.entity_type))).scalars().all()
@@ -97,7 +97,7 @@ async def test_replace_media_entities_dedupes_names_by_normalized_value(db_sessi
 
 @pytest.mark.asyncio
 async def test_owned_entity_get_or_create_handles_concurrent_create(db_engine, db_session, make_user):
-    viewer = await make_user()
+    await make_user()
     await db_session.commit()
     session_maker = async_sessionmaker(db_engine, class_=AsyncSession, expire_on_commit=False)
     first_inserted = asyncio.Event()
@@ -131,7 +131,7 @@ async def test_owned_entity_get_or_create_handles_concurrent_create(db_engine, d
 
 @pytest.mark.asyncio
 async def test_media_external_ref_repository_query(db_session, make_user, make_media):
-    user = await make_user()
+    await make_user()
     media = await make_media()
     ref = MediaExternalRef(media_id=media.id, provider='pixiv', external_id='1', url='https://x')
     db_session.add(ref)
@@ -140,3 +140,96 @@ async def test_media_external_ref_repository_query(db_session, make_user, make_m
     rows = await repo.get_by_media(media.id)
     assert len(rows) == 1
     assert rows[0].provider == 'pixiv'
+
+
+@pytest.mark.asyncio
+async def test_entity_suggestions_include_unlinked_media_entities_and_explain_uses_indexes(
+    db_session, make_user, make_media
+):
+    viewer = await make_user()
+    media = await make_media()
+    deleted_media = await make_media(deleted=True)
+    repo = MediaEntityRepository(db_session)
+    await repo.add_media_entities(
+        media,
+        entity_type=MediaEntityType.character,
+        names=['nero_claudius_(fate/extra)'],
+        source='manual',
+    )
+    db_session.add_all([
+        MediaEntity(
+            media_id=media.id,
+            entity_type=MediaEntityType.character,
+            entity_id=None,
+            name='Unlinked Claudius',
+            role='primary',
+            source='manual',
+        ),
+        MediaEntity(
+            media_id=deleted_media.id,
+            entity_type=MediaEntityType.character,
+            entity_id=None,
+            name='Deleted Claudius',
+            role='primary',
+            source='manual',
+        ),
+    ])
+    await db_session.execute(
+        text(
+            """
+            INSERT INTO owned_entities (id, entity_type, name, normalized_name, media_count)
+            SELECT gen_random_uuid(), 'character', 'Background Char ' || i, 'background_char_' || i, 1
+            FROM generate_series(1, 5000) AS i
+            """
+        )
+    )
+    await db_session.execute(
+        text(
+            """
+            INSERT INTO media_entities (id, media_id, entity_id, entity_type, name, role, source)
+            SELECT gen_random_uuid(), :media_id, NULL, 'character', 'Background Unlinked ' || i, 'primary', 'manual'
+            FROM generate_series(1, 5000) AS i
+            """
+        ),
+        {"media_id": media.id},
+    )
+    await db_session.flush()
+
+    suggestions = await repo.list_character_suggestions(user=viewer, query='claudius', limit=10)
+    assert sorted(item['name'] for item in suggestions) == [
+        'Unlinked Claudius',
+        'nero_claudius_(fate/extra)',
+    ]
+
+    await db_session.execute(text("SELECT gin_clean_pending_list('ix_owned_entities_normalized_name_trgm')"))
+    await db_session.execute(text("SELECT gin_clean_pending_list('ix_media_entities_normalized_name_trgm')"))
+    await db_session.execute(text("ANALYZE owned_entities"))
+    await db_session.execute(text("ANALYZE media_entities"))
+
+    async def explain(stmt) -> str:
+        await db_session.execute(text("SET LOCAL enable_seqscan = off"))
+        sql = str(
+            stmt.compile(
+                dialect=db_session.bind.dialect,
+                compile_kwargs={"literal_binds": True},
+            )
+        )
+        rows = (await db_session.execute(text(f"EXPLAIN {sql}"))).scalars().all()
+        return "\n".join(rows)
+
+    owned_plan = await explain(
+        repo._entity_name_count_stmt(
+            user=viewer,
+            entity_type=MediaEntityType.character,
+            query='claudius',
+        )
+    )
+    assert "ix_owned_entities_normalized_name_trgm" in owned_plan, owned_plan
+
+    media_entity_plan = await explain(
+        select(MediaEntity.media_id).where(
+            MediaEntity.entity_type == MediaEntityType.character,
+            MediaEntity.normalized_name.like('%\\_claudius%', escape='\\'),
+        )
+    )
+    assert "ix_media_entities_normalized_name_trgm" in media_entity_plan, media_entity_plan

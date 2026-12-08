@@ -1,5 +1,7 @@
+import { GalleryTimelineYear } from '../models/gallery-browser';
 import { MediaRead } from '../models/media';
 import { TimelineBucket } from '../models/timeline';
+import { DayGroup } from './gallery-grouping.utils';
 
 export interface JustifiedRowItem {
   media: MediaRead | null;
@@ -37,6 +39,47 @@ export interface MonthMetric {
   height: number;
 }
 
+export interface MonthLayoutSpacing {
+  dayHeaderHeight: number;
+  rowGap: number;
+  dayMargin: number;
+  monthPaddingBottom: number;
+}
+
+export interface DayRowLayout {
+  date: string;
+  dayTop: number;
+  rowsTop: number;
+  dayBottom: number;
+  rows: Array<{ top: number; bottom: number; height: number; mediaIds: string[] }>;
+}
+
+export interface MonthRowLayout {
+  days: DayRowLayout[];
+  totalRows: number;
+  contentHeight: number;
+  totalHeight: number;
+}
+
+export interface VirtualDaySlice {
+  group: JustifiedDayGroup;
+  visibleRows: JustifiedRow[];
+  topSpacerHeight: number;
+  bottomSpacerHeight: number;
+}
+
+export interface VirtualMonthSlice {
+  year: number;
+  month: number;
+  label: string;
+  days: VirtualDaySlice[];
+  topSpacerHeight: number;
+  bottomSpacerHeight: number;
+  skeletonHeight?: number | null;
+}
+
+export const ROW_VIRTUALIZATION_THRESHOLD = 16;
+export const ROW_OVERSCAN_PX = 1200;
 export const DESKTOP_GRID_GAP = 16;
 export const MOBILE_GRID_GAP = 12;
 export const MIN_ROW_HEIGHT = 120;
@@ -243,4 +286,557 @@ export function estimateBucketHeight(
     + trailingRowHeight
     + gap * Math.max(totalRows - 1, 0);
   return DAY_HEADER_ESTIMATE + rowsHeight + MONTH_SECTION_MARGIN;
+}
+
+export function monthLayoutSpacingForViewport(
+  viewportWidth: number,
+  dayHeaderHeight: number,
+): MonthLayoutSpacing {
+  if (viewportWidth <= 479) {
+    return { dayHeaderHeight, rowGap: 10, dayMargin: 18, monthPaddingBottom: 26 };
+  }
+  if (viewportWidth <= 767) {
+    return { dayHeaderHeight, rowGap: 12, dayMargin: 22, monthPaddingBottom: 32 };
+  }
+  return { dayHeaderHeight, rowGap: 16, dayMargin: 28, monthPaddingBottom: 40 };
+}
+
+/** Computes exact cumulative vertical coordinates for every day and row in a month. */
+export function buildMonthRowLayout(
+  monthGroup: JustifiedMonthGroup,
+  spacing: MonthLayoutSpacing,
+): MonthRowLayout {
+  const days: DayRowLayout[] = [];
+  let cursorY = 0;
+  let totalRows = 0;
+
+  for (let dayIndex = 0; dayIndex < monthGroup.days.length; dayIndex += 1) {
+    const day = monthGroup.days[dayIndex]!;
+    if (dayIndex > 0) {
+      cursorY += spacing.dayMargin;
+    }
+
+    const dayTop = cursorY;
+    const rowsTop = dayTop + spacing.dayHeaderHeight;
+    let rowCursor = rowsTop;
+    const rows: DayRowLayout['rows'] = [];
+
+    for (let rowIndex = 0; rowIndex < day.rows.length; rowIndex += 1) {
+      const row = day.rows[rowIndex]!;
+      if (rowIndex > 0) {
+        rowCursor += spacing.rowGap;
+      }
+      const top = rowCursor;
+      const bottom = top + row.height;
+      rows.push({
+        top,
+        bottom,
+        height: row.height,
+        mediaIds: row.items
+          .map((item) => item.media?.id)
+          .filter((id): id is string => id !== undefined),
+      });
+      rowCursor = bottom;
+    }
+
+    const dayBottom = rows.length > 0 ? rows[rows.length - 1]!.bottom : rowsTop;
+    days.push({
+      date: day.date,
+      dayTop,
+      rowsTop,
+      dayBottom,
+      rows,
+    });
+    cursorY = dayBottom;
+    totalRows += day.rows.length;
+  }
+
+  const contentHeight = days.length > 0 ? days[days.length - 1]!.dayBottom : 0;
+  return {
+    days,
+    totalRows,
+    contentHeight,
+    totalHeight: contentHeight + spacing.monthPaddingBottom,
+  };
+}
+
+/** Slices a month into visible days/rows plus exact top/bottom spacer heights. */
+export function sliceVirtualMonthGroup(
+  monthGroup: JustifiedMonthGroup,
+  layout: MonthRowLayout,
+  windowStart: number,
+  windowEnd: number,
+  threshold = ROW_VIRTUALIZATION_THRESHOLD,
+): VirtualMonthSlice {
+  const isSkeleton =
+    monthGroup.skeletonHeight != null || monthGroup.days.some((day) => day.isSkeleton);
+
+  if (isSkeleton || layout.totalRows <= threshold) {
+    return {
+      year: monthGroup.year,
+      month: monthGroup.month,
+      label: monthGroup.label,
+      days: monthGroup.days.map((group) => ({
+        group,
+        visibleRows: group.rows,
+        topSpacerHeight: 0,
+        bottomSpacerHeight: 0,
+      })),
+      topSpacerHeight: 0,
+      bottomSpacerHeight: 0,
+      skeletonHeight: monthGroup.skeletonHeight ?? null,
+    };
+  }
+
+  const firstDayIndex = layout.days.findIndex(
+    (day) => day.dayBottom >= windowStart && day.dayTop <= windowEnd,
+  );
+  if (firstDayIndex === -1) {
+    const aboveWindow = windowEnd < 0;
+    return {
+      year: monthGroup.year,
+      month: monthGroup.month,
+      label: monthGroup.label,
+      days: [],
+      topSpacerHeight: aboveWindow ? 0 : layout.contentHeight,
+      bottomSpacerHeight: aboveWindow ? layout.contentHeight : 0,
+      skeletonHeight: monthGroup.skeletonHeight ?? null,
+    };
+  }
+
+  let lastDayIndex = firstDayIndex;
+  for (let index = firstDayIndex + 1; index < layout.days.length; index += 1) {
+    if (layout.days[index]!.dayTop <= windowEnd) {
+      lastDayIndex = index;
+    } else {
+      break;
+    }
+  }
+
+  const firstRenderedDay = layout.days[firstDayIndex]!;
+  const lastRenderedDay = layout.days[lastDayIndex]!;
+  const topSpacerHeight = firstRenderedDay.dayTop;
+  const bottomSpacerHeight = Math.max(layout.contentHeight - lastRenderedDay.dayBottom, 0);
+
+  const days: VirtualDaySlice[] = [];
+  for (let dayIndex = firstDayIndex; dayIndex <= lastDayIndex; dayIndex += 1) {
+    const group = monthGroup.days[dayIndex]!;
+    const dayLayout = layout.days[dayIndex]!;
+
+    if (dayLayout.rows.length === 0) {
+      days.push({
+        group,
+        visibleRows: [],
+        topSpacerHeight: 0,
+        bottomSpacerHeight: 0,
+      });
+      continue;
+    }
+
+    const startRow = dayLayout.rows.findIndex(
+      (row) => row.bottom >= windowStart && row.top <= windowEnd,
+    );
+    if (startRow === -1) {
+      days.push({
+        group,
+        visibleRows: [],
+        topSpacerHeight: 0,
+        bottomSpacerHeight: Math.max(dayLayout.dayBottom - dayLayout.rowsTop, 0),
+      });
+      continue;
+    }
+
+    let endRow = startRow + 1;
+    while (endRow < dayLayout.rows.length && dayLayout.rows[endRow]!.top <= windowEnd) {
+      endRow += 1;
+    }
+
+    days.push({
+      group,
+      visibleRows: group.rows.slice(startRow, endRow),
+      topSpacerHeight: startRow > 0 ? dayLayout.rows[startRow]!.top - dayLayout.rowsTop : 0,
+      bottomSpacerHeight:
+        endRow < dayLayout.rows.length
+          ? Math.max(dayLayout.dayBottom - dayLayout.rows[endRow - 1]!.bottom, 0)
+          : 0,
+    });
+  }
+
+  return {
+    year: monthGroup.year,
+    month: monthGroup.month,
+    label: monthGroup.label,
+    days,
+    topSpacerHeight,
+    bottomSpacerHeight,
+    skeletonHeight: monthGroup.skeletonHeight ?? null,
+  };
+}
+
+/** Finds the vertical offset and height of the row containing `mediaId` within a month layout. */
+export function findMediaVerticalOffsetInMonth(
+  layout: MonthRowLayout,
+  mediaId: string,
+): { top: number; height: number } | null {
+  for (const day of layout.days) {
+    for (const row of day.rows) {
+      if (row.mediaIds.includes(mediaId)) {
+        return { top: row.top, height: row.height };
+      }
+    }
+  }
+  return null;
+}
+
+export function formatMonthKey(year: number, month: number): string {
+  return `${year}-${String(month).padStart(2, '0')}`;
+}
+
+export function buildJustifiedMonthGroups(options: {
+  dayGroups: DayGroup[];
+  timeline: TimelineBucket[];
+  contentWidth: number;
+  includeSkeletons: () => boolean;
+  formatMonthLabel: (year: number, month: number) => string;
+}): JustifiedMonthGroup[] {
+  const { dayGroups, timeline, contentWidth, includeSkeletons, formatMonthLabel } = options;
+  const rowHeight = preferredRowHeight(contentWidth);
+  const gap = gridGap(contentWidth);
+
+  const realGroupsByMonth = new Map<string, DayGroup[]>();
+  for (const group of dayGroups) {
+    const key = group.date.slice(0, 7);
+    if (!realGroupsByMonth.has(key)) {
+      realGroupsByMonth.set(key, []);
+    }
+    realGroupsByMonth.get(key)!.push(group);
+  }
+
+  if (timeline.length === 0 && dayGroups.length > 0) {
+    const monthMap = new Map<string, JustifiedMonthGroup>();
+    const result: JustifiedMonthGroup[] = [];
+    for (const group of dayGroups) {
+      const key = group.date.slice(0, 7);
+      const [year = 0, month = 0] = key.split('-').map(Number);
+      if (!monthMap.has(key)) {
+        const mg: JustifiedMonthGroup = {
+          year,
+          month,
+          label: formatMonthLabel(year, month),
+          days: [],
+        };
+        monthMap.set(key, mg);
+        result.push(mg);
+      }
+      monthMap.get(key)!.days.push({
+        date: group.date,
+        label: group.label,
+        itemCount: group.items.length,
+        rows: justifyRows(group.items, contentWidth, rowHeight, gap),
+        isSkeleton: false,
+      });
+    }
+    return result;
+  }
+
+  const result: JustifiedMonthGroup[] = [];
+  for (const bucket of timeline) {
+    const key = formatMonthKey(bucket.year, bucket.month);
+    const monthLabel = formatMonthLabel(bucket.year, bucket.month);
+    const monthGroup: JustifiedMonthGroup = {
+      year: bucket.year,
+      month: bucket.month,
+      label: monthLabel,
+      days: [],
+    };
+
+    if (realGroupsByMonth.has(key)) {
+      for (const group of realGroupsByMonth.get(key)!) {
+        monthGroup.days.push({
+          date: group.date,
+          label: group.label,
+          itemCount: group.items.length,
+          rows: justifyRows(group.items, contentWidth, rowHeight, gap),
+          isSkeleton: false,
+        });
+      }
+    } else if (includeSkeletons()) {
+      monthGroup.days.push(
+        buildSkeletonDayGroup(bucket, contentWidth, rowHeight, gap, key, monthLabel),
+      );
+    }
+
+    if (monthGroup.days.length > 0) {
+      result.push(monthGroup);
+    }
+  }
+  return result;
+}
+
+export function buildTimelineYearEntries(
+  buckets: TimelineBucket[],
+  renderedMonthKeys: ReadonlySet<string>,
+  monthSectionId: (year: number, month: number) => string,
+): GalleryTimelineYear[] {
+  if (buckets.length === 0) {
+    return [];
+  }
+
+  const totalCount = buckets.reduce((sum, bucket) => sum + Math.max(bucket.count, 0), 0);
+  const years: GalleryTimelineYear[] = [];
+  const yearMap = new Map<number, GalleryTimelineYear>();
+  let cumulativeCount = 0;
+
+  for (const bucket of buckets) {
+    let entry = yearMap.get(bucket.year);
+    if (!entry) {
+      entry = { year: bucket.year, count: 0, months: [] };
+      yearMap.set(bucket.year, entry);
+      years.push(entry);
+    }
+
+    entry.count += bucket.count;
+    entry.months.push({
+      year: bucket.year,
+      month: bucket.month,
+      count: bucket.count,
+      position: totalCount > 0 ? (cumulativeCount / totalCount) * 100 : 0,
+      rendered: renderedMonthKeys.has(formatMonthKey(bucket.year, bucket.month)),
+      anchorId: monthSectionId(bucket.year, bucket.month),
+    });
+    cumulativeCount += Math.max(bucket.count, 0);
+  }
+
+  return years;
+}
+
+export function computeEstimateScale(options: {
+  buckets: TimelineBucket[];
+  measuredHeights: Record<string, number>;
+  loadedCounts: Map<string, number>;
+  contentWidth: number;
+  currentScale: number;
+  minScale: number;
+  maxScale: number;
+}): number | null {
+  const { buckets, measuredHeights, loadedCounts, contentWidth, currentScale, minScale, maxScale } =
+    options;
+  const rowHeight = preferredRowHeight(contentWidth);
+  const gap = gridGap(contentWidth);
+  let measuredSum = 0;
+  let estimatedSum = 0;
+  for (const bucket of buckets) {
+    const key = formatMonthKey(bucket.year, bucket.month);
+    const height = measuredHeights[key];
+    if (height === undefined || (loadedCounts.get(key) ?? 0) < bucket.count) {
+      continue;
+    }
+    measuredSum += height;
+    estimatedSum += estimateBucketHeight(bucket, contentWidth, rowHeight, gap);
+  }
+
+  if (estimatedSum <= 0) {
+    return null;
+  }
+
+  const next = clampNumber(measuredSum / estimatedSum, minScale, maxScale);
+  return Math.abs(next - currentScale) / currentScale > 0.02 ? next : null;
+}
+
+export function buildVirtualMonthMetrics(options: {
+  buckets: TimelineBucket[];
+  justifiedGroups: JustifiedMonthGroup[];
+  measuredHeights: Record<string, number>;
+  layouts: Map<string, MonthRowLayout>;
+  loadedCounts: Map<string, number>;
+  contentWidth: number;
+  estimateScale: number;
+}): MonthMetric[] {
+  const {
+    buckets,
+    justifiedGroups,
+    measuredHeights,
+    layouts,
+    loadedCounts,
+    contentWidth,
+    estimateScale,
+  } = options;
+  const rowHeight = preferredRowHeight(contentWidth);
+  const gap = gridGap(contentWidth);
+
+  if (buckets.length === 0) {
+    let offset = 0;
+    return justifiedGroups.map((group) => {
+      const key = formatMonthKey(group.year, group.month);
+      const height =
+        measuredHeights[key] ??
+        layouts.get(key)?.totalHeight ??
+        estimateMonthGroupHeight(group, contentWidth);
+      const metric = { key, year: group.year, month: group.month, offset, height };
+      offset += height;
+      return metric;
+    });
+  }
+
+  const groups = new Map(
+    justifiedGroups
+      .filter((group) => group.days.some((day) => !day.isSkeleton))
+      .map((group) => [formatMonthKey(group.year, group.month), group] as const),
+  );
+  let offset = 0;
+  return buckets.map((bucket) => {
+    const key = formatMonthKey(bucket.year, bucket.month);
+    const group = groups.get(key);
+    const loaded = loadedCounts.get(key) ?? 0;
+    const baseHeight = group
+      ? layouts.get(key)?.totalHeight ?? estimateMonthGroupHeight(group, contentWidth)
+      : null;
+    const groupHeight =
+      baseHeight !== null && loaded > 0 ? baseHeight * Math.max(bucket.count / loaded, 1) : null;
+    const height =
+      measuredHeights[key] ??
+      groupHeight ??
+      estimateBucketHeight(bucket, contentWidth, rowHeight, gap) * estimateScale;
+    const metric = { key, year: bucket.year, month: bucket.month, offset, height };
+    offset += height;
+    return metric;
+  });
+}
+
+export function buildRenderedMonthMetrics(
+  metrics: MonthMetric[],
+  scrollTop: number,
+  viewportHeight: number,
+  overscanPx: number,
+): MonthMetric[] {
+  if (metrics.length === 0) {
+    return [];
+  }
+
+  const last = metrics[metrics.length - 1]!;
+  const maxTop = Math.max(last.offset + last.height - viewportHeight, 0);
+  const top = Math.min(scrollTop, maxTop);
+  const from = Math.max(top - overscanPx, 0);
+  const to = top + viewportHeight + overscanPx;
+  return metrics.filter((metric) => metric.offset + metric.height >= from && metric.offset <= to);
+}
+
+export function buildVirtualMonthSlices(options: {
+  timeline: TimelineBucket[];
+  justifiedGroups: JustifiedMonthGroup[];
+  virtualMetrics: MonthMetric[];
+  renderedMetrics: MonthMetric[];
+  layouts: Map<string, MonthRowLayout>;
+  spacing: MonthLayoutSpacing;
+  scrollTop: number;
+  viewportHeight: number;
+  contentWidth: number;
+  monthHasMore: (key: string) => boolean;
+  formatMonthLabel: (year: number, month: number) => string;
+}): VirtualMonthSlice[] {
+  const {
+    timeline,
+    justifiedGroups,
+    virtualMetrics,
+    renderedMetrics,
+    layouts,
+    spacing,
+    scrollTop,
+    viewportHeight,
+    contentWidth,
+    monthHasMore,
+    formatMonthLabel,
+  } = options;
+  const metricsByKey = new Map(renderedMetrics.map((metric) => [metric.key, metric] as const));
+  const lastMetric = virtualMetrics[virtualMetrics.length - 1];
+  const maxTop = lastMetric ? Math.max(lastMetric.offset + lastMetric.height - viewportHeight, 0) : 0;
+  const localTop = Math.min(scrollTop, maxTop);
+
+  const sliceMonth = (group: JustifiedMonthGroup, monthOffset: number): VirtualMonthSlice => {
+    const key = formatMonthKey(group.year, group.month);
+    const layout = layouts.get(key) ?? buildMonthRowLayout(group, spacing);
+    return sliceVirtualMonthGroup(
+      group,
+      layout,
+      localTop - monthOffset - ROW_OVERSCAN_PX,
+      localTop - monthOffset + viewportHeight + ROW_OVERSCAN_PX,
+    );
+  };
+
+  if (timeline.length === 0) {
+    return justifiedGroups
+      .filter((group) => metricsByKey.has(formatMonthKey(group.year, group.month)))
+      .map((group) =>
+        sliceMonth(group, metricsByKey.get(formatMonthKey(group.year, group.month))!.offset),
+      );
+  }
+
+  const loadedGroups = new Map(
+    justifiedGroups.map((group) => [formatMonthKey(group.year, group.month), group] as const),
+  );
+  const rowHeight = preferredRowHeight(contentWidth);
+  const gap = gridGap(contentWidth);
+  const result: VirtualMonthSlice[] = [];
+
+  for (const bucket of timeline) {
+    const key = formatMonthKey(bucket.year, bucket.month);
+    const metric = metricsByKey.get(key);
+    if (!metric) {
+      continue;
+    }
+
+    const loaded = loadedGroups.get(key);
+    if (loaded && loaded.days.some((day) => !day.isSkeleton)) {
+      const loadedCount = loaded.days.reduce((sum, day) => sum + day.itemCount, 0);
+      const remaining = bucket.count - loadedCount;
+      if (monthHasMore(key) && remaining > 0) {
+        const partialMonth: JustifiedMonthGroup = {
+          ...loaded,
+          days: [
+            ...loaded.days,
+            {
+              ...buildSkeletonDayGroup(
+                { ...bucket, count: remaining },
+                contentWidth,
+                rowHeight,
+                gap,
+                key,
+                formatMonthLabel(bucket.year, bucket.month),
+                metric.height,
+              ),
+              date: `${key}-more`,
+              label: 'Loading more…',
+            },
+          ],
+          skeletonHeight: metric.height,
+        };
+        result.push(sliceMonth(partialMonth, metric.offset));
+        continue;
+      }
+      result.push(sliceMonth(loaded, metric.offset));
+      continue;
+    }
+
+    const monthLabel = formatMonthLabel(bucket.year, bucket.month);
+    const skeletonMonth: JustifiedMonthGroup = {
+      year: bucket.year,
+      month: bucket.month,
+      label: monthLabel,
+      days: [
+        buildSkeletonDayGroup(
+          bucket,
+          contentWidth,
+          rowHeight,
+          gap,
+          key,
+          monthLabel,
+          metric.height,
+        ),
+      ],
+      skeletonHeight: metric.height,
+    };
+    result.push(sliceMonth(skeletonMonth, metric.offset));
+  }
+
+  return result;
 }

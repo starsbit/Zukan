@@ -35,6 +35,10 @@ ranked AS (
       ON candidate.id = neighbors.media_id
     WHERE candidate.deleted_at IS NULL
       AND (
+        CAST(:max_distance AS double precision) IS NULL
+        OR (neighbors.embedding <=> target.embedding) <= CAST(:max_distance AS double precision)
+      )
+      AND (
         :show_nsfw
         OR (
           COALESCE(candidate.is_nsfw_override, candidate.is_nsfw) IS FALSE
@@ -57,6 +61,69 @@ WHERE CAST(:after_distance AS double precision) IS NULL
    OR (distance, media_id) > (CAST(:after_distance AS double precision), CAST(:after_id AS uuid))
 ORDER BY distance, media_id
 LIMIT :limit
+"""
+
+
+TWO_STAGE_ACCESSIBLE_NEIGHBOR_PAGE_SQL = """
+WITH candidates AS MATERIALIZED (
+    SELECT
+        media_id,
+        model_version,
+        (embedding <=> CAST(:target_embedding AS vector)) AS distance
+    FROM media_embeddings
+    ORDER BY embedding <=> CAST(:target_embedding AS vector)
+    LIMIT :candidate_k
+),
+stats AS (
+    SELECT
+        COUNT(*)::bigint AS fetched_count,
+        MAX(distance) AS max_stage1_distance
+    FROM candidates
+)
+SELECT
+    stats.fetched_count AS fetched_count,
+    stats.max_stage1_distance AS max_stage1_distance,
+    filtered.media_id AS media_id,
+    filtered.distance AS distance
+FROM stats
+LEFT JOIN LATERAL (
+    SELECT
+        c.media_id AS media_id,
+        c.distance AS distance
+    FROM candidates AS c
+    JOIN media AS candidate
+      ON candidate.id = c.media_id
+    WHERE c.model_version = :model_version
+      AND c.media_id != :media_id
+      AND candidate.deleted_at IS NULL
+      AND (
+        CAST(:max_distance AS double precision) IS NULL
+        OR c.distance <= CAST(:max_distance AS double precision)
+      )
+      AND (
+        :show_nsfw
+        OR (
+          COALESCE(candidate.is_nsfw_override, candidate.is_nsfw) IS FALSE
+          AND NOT EXISTS (
+            SELECT 1
+            FROM album_media AS nsfw_am
+            JOIN albums AS nsfw_album ON nsfw_album.id = nsfw_am.album_id
+            WHERE nsfw_am.media_id = candidate.id AND nsfw_album.is_nsfw
+          )
+        )
+      )
+      AND (
+        :show_sensitive
+        OR COALESCE(candidate.is_sensitive_override, candidate.is_sensitive) IS FALSE
+      )
+      AND (
+        CAST(:after_distance AS double precision) IS NULL
+        OR (c.distance, c.media_id) > (CAST(:after_distance AS double precision), CAST(:after_id AS uuid))
+      )
+    ORDER BY c.distance ASC, c.media_id ASC
+    LIMIT :limit
+) AS filtered ON TRUE
+ORDER BY filtered.distance ASC NULLS LAST, filtered.media_id ASC NULLS LAST
 """
 
 
@@ -176,13 +243,20 @@ class MediaEmbeddingRepository:
         return grouped
 
     async def nearest_accessible_neighbors(
-        self, *, media_id: uuid.UUID, user: User, limit: int, model_version: str
+        self,
+        *,
+        media_id: uuid.UUID,
+        user: User,
+        limit: int,
+        model_version: str,
+        min_similarity: float | None = None,
     ) -> list[MediaNeighbor]:
         return await self.accessible_neighbor_page(
             media_id=media_id,
             user=user,
             limit=limit,
             model_version=model_version,
+            min_similarity=min_similarity,
         )
 
     async def accessible_neighbor_page(
@@ -193,19 +267,114 @@ class MediaEmbeddingRepository:
         limit: int,
         model_version: str,
         after: tuple[float, uuid.UUID] | None = None,
+        min_similarity: float | None = None,
     ) -> list[MediaNeighbor]:
+        if limit <= 0:
+            return []
+
+        target_embedding = (
+            await self._db.execute(
+                text(
+                    """
+                    SELECT embedding::text
+                    FROM media_embeddings
+                    WHERE media_id = :media_id
+                      AND model_version = :model_version
+                    """
+                ),
+                {"media_id": media_id, "model_version": model_version},
+            )
+        ).scalar_one_or_none()
+        if target_embedding is None:
+            return []
+
+        show_nsfw = not hides_nsfw(user)
+        show_sensitive = not hides_sensitive(user)
+        max_distance = 1.0 - min_similarity if min_similarity is not None else None
+        after_distance = after[0] if after else None
+        after_id = after[1] if after else None
+
+        first_k = max(limit * 8, 128)
+        ladder = [first_k] + [k for k in (512, 2048) if k > first_k]
+        bind = self._db.get_bind() if hasattr(self._db, "get_bind") else None
+        is_postgres = getattr(getattr(bind, "dialect", None), "name", None) == "postgresql"
+
+        for candidate_k in ladder:
+            effective_k = candidate_k
+            if is_postgres:
+                ef_search = int(min(max(candidate_k, 64), 1000))
+                effective_k = min(candidate_k, ef_search)
+                await self._db.execute(text(f"SET LOCAL hnsw.ef_search = {ef_search}"))
+
+            result_rows = (
+                (
+                    await self._db.execute(
+                        text(TWO_STAGE_ACCESSIBLE_NEIGHBOR_PAGE_SQL),
+                        {
+                            "target_embedding": target_embedding,
+                            "candidate_k": candidate_k,
+                            "media_id": media_id,
+                            "model_version": model_version,
+                            "max_distance": max_distance,
+                            "show_nsfw": show_nsfw,
+                            "show_sensitive": show_sensitive,
+                            "after_distance": after_distance,
+                            "after_id": after_id,
+                            "limit": limit,
+                        },
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            if not result_rows:
+                fetched_count = 0
+                max_stage1_distance = None
+                rows: list[MediaNeighbor] = []
+            else:
+                fetched_count = int(result_rows[0]["fetched_count"] or 0)
+                raw_max_dist = result_rows[0]["max_stage1_distance"]
+                max_stage1_distance = (
+                    float(raw_max_dist) if raw_max_dist is not None else None
+                )
+                rows = [
+                    MediaNeighbor(
+                        media_id=row["media_id"],
+                        similarity=1.0 - float(row["distance"] or 0.0),
+                        distance=float(row["distance"] or 0.0),
+                    )
+                    for row in result_rows
+                    if row["media_id"] is not None
+                ]
+
+            if (
+                fetched_count < effective_k
+                or (
+                    max_distance is not None
+                    and max_stage1_distance is not None
+                    and max_stage1_distance > max_distance
+                )
+                or (
+                    len(rows) >= limit
+                    and max_stage1_distance is not None
+                    and rows[-1].distance < max_stage1_distance
+                )
+            ):
+                return rows[:limit]
+
         rows = (
             (
                 await self._db.execute(
                     text(ACCESSIBLE_NEIGHBOR_PAGE_SQL),
                     {
                         "media_id": media_id,
-                        "show_nsfw": not hides_nsfw(user),
-                        "show_sensitive": not hides_sensitive(user),
+                        "show_nsfw": show_nsfw,
+                        "show_sensitive": show_sensitive,
+                        "max_distance": max_distance,
                         "limit": limit,
                         "model_version": model_version,
-                        "after_distance": after[0] if after else None,
-                        "after_id": after[1] if after else None,
+                        "after_distance": after_distance,
+                        "after_id": after_id,
                     },
                 )
             )
@@ -215,7 +384,7 @@ class MediaEmbeddingRepository:
         return [
             MediaNeighbor(
                 media_id=row["media_id"],
-                similarity=1 - float(row["distance"] or 0.0),
+                similarity=1.0 - float(row["distance"] or 0.0),
                 distance=float(row["distance"] or 0.0),
             )
             for row in rows

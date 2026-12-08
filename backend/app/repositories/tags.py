@@ -10,6 +10,7 @@ from backend.app.models.media import Media
 from backend.app.models.tags import MediaTag, Tag
 from backend.app.utils.pagination import apply_cursor_where_expr
 from backend.app.utils.search import (
+    escape_like_pattern,
     normalize_metadata_search,
     normalized_token_sequence_like_patterns,
 )
@@ -74,18 +75,19 @@ class TagRepository:
             normalized_query = normalize_metadata_search(query)
             conditions = []
             if normalized_query:
-                normalized_tag_name = _normalized_tag_name_expr()
-                conditions.append(normalized_tag_name == normalized_query)
+                conditions.append(Tag.normalized_name == normalized_query)
                 conditions.extend(
                     (
-                        normalized_tag_name.like(pattern, escape="\\")
+                        Tag.normalized_name.like(pattern, escape="\\")
                         for pattern in normalized_token_sequence_like_patterns(
                             normalized_query
                         )
                     )
                 )
             else:
-                conditions.append(Tag.name.ilike(f"%{query}%"))
+                conditions.append(
+                    Tag.name.ilike(f"%{escape_like_pattern(query)}%", escape="\\")
+                )
             stmt = stmt.where(or_(*conditions))
         return stmt
 
@@ -304,13 +306,6 @@ class TagRepository:
             tag.media_count = counts.get(tag.id, 0)
             if tag.media_count <= 0:
                 await self.db.delete(tag)
-
-
-def _normalized_tag_name_expr():
-    return func.btrim(
-        func.regexp_replace(func.lower(func.coalesce(Tag.name, "")), r"[^a-z0-9]+", "_", "g"),
-        "_",
-    )
 
 
 def _aggregate_accessible_tag_rows(rows) -> list[TagListRow]:

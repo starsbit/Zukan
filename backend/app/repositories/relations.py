@@ -1,6 +1,6 @@
 import uuid
 from dataclasses import dataclass
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from backend.app.models.auth import User
@@ -14,6 +14,7 @@ from backend.app.models.relations import (
 from backend.app.utils.media_common import normalize_manual_entity_names
 from backend.app.utils.pagination import apply_cursor_where_expr
 from backend.app.utils.search import (
+    escape_like_pattern,
     normalize_metadata_search,
     normalized_token_sequence_like_patterns,
 )
@@ -338,15 +339,18 @@ class MediaEntityRepository:
         query: str,
         limit: int,
     ) -> list[dict]:
-        entity_type_expr = func.coalesce(
-            OwnedEntity.entity_type, MediaEntity.entity_type
+        owned_conditions = _metadata_name_query_conditions(
+            OwnedEntity.name, OwnedEntity.normalized_name, query
         )
+        media_entity_conditions = _metadata_name_query_conditions(
+            MediaEntity.name, MediaEntity.normalized_name, query
+        )
+        if not owned_conditions or not media_entity_conditions:
+            return []
         name_expr = func.coalesce(OwnedEntity.name, MediaEntity.name)
-        normalized_name_expr = func.coalesce(
-            OwnedEntity.normalized_name, _normalized_media_entity_name_expr()
-        )
-        conditions = _metadata_name_query_conditions(
-            name_expr, normalized_name_expr, query
+        name_filter = or_(
+            and_(MediaEntity.entity_id.is_not(None), or_(*owned_conditions)),
+            and_(MediaEntity.entity_id.is_(None), or_(*media_entity_conditions)),
         )
         stmt = (
             select(
@@ -357,9 +361,9 @@ class MediaEntityRepository:
             .outerjoin(OwnedEntity, OwnedEntity.id == MediaEntity.entity_id)
             .join(Media, Media.id == MediaEntity.media_id)
             .where(
-                entity_type_expr == entity_type,
+                MediaEntity.entity_type == entity_type,
                 Media.deleted_at.is_(None),
-                or_(*conditions),
+                name_filter,
             )
             .group_by(name_expr)
             .order_by(
@@ -575,13 +579,6 @@ class MediaExternalRefRepository:
         return (await self.db.execute(stmt)).scalar_one_or_none()
 
 
-def _normalized_media_entity_name_expr():
-    return func.btrim(
-        func.regexp_replace(func.lower(func.coalesce(MediaEntity.name, "")), r"[^a-z0-9]+", "_", "g"),
-        "_",
-    )
-
-
 def _metadata_name_query_conditions(name_expr, normalized_name_expr, query: str):
     normalized_query = normalize_metadata_search(query)
     conditions = []
@@ -592,5 +589,7 @@ def _metadata_name_query_conditions(name_expr, normalized_name_expr, query: str)
             for pattern in normalized_token_sequence_like_patterns(normalized_query)
         )
     elif query:
-        conditions.append(name_expr.ilike(f"%{query}%"))
+        conditions.append(
+            name_expr.ilike(f"%{escape_like_pattern(query)}%", escape="\\")
+        )
     return conditions

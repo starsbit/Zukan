@@ -13,8 +13,60 @@ async def test_empty_install_and_second_start(isolated_database):
         assert await db.scalar(text("SELECT count(*) FROM users")) == 0
         assert (
             await db.scalar(text("SELECT version_num FROM alembic_version"))
-            == "0029_background_jobs"
+            == "0030_search_indexes"
         )
+
+        generated_cols = (
+            await db.execute(
+                text(
+                    """
+                    SELECT table_name, column_name, is_generated
+                    FROM information_schema.columns
+                    WHERE table_schema = current_schema()
+                      AND (
+                        (table_name = 'tags' AND column_name = 'normalized_name')
+                        OR (table_name = 'media_entities' AND column_name = 'normalized_name')
+                        OR (table_name = 'media' AND column_name = 'ocr_searchable')
+                      )
+                    ORDER BY table_name, column_name
+                    """
+                )
+            )
+        ).all()
+        assert generated_cols == [
+            ("media", "ocr_searchable", "ALWAYS"),
+            ("media_entities", "normalized_name", "ALWAYS"),
+            ("tags", "normalized_name", "ALWAYS"),
+        ]
+
+        expected_indexes = {
+            "ix_tags_normalized_name",
+            "ix_tags_normalized_name_trgm",
+            "ix_tags_name_trgm",
+            "ix_owned_entities_normalized_name_trgm",
+            "ix_owned_entities_name_trgm",
+            "ix_media_entities_type_normalized_name_media_id",
+            "ix_media_entities_normalized_name_trgm",
+            "ix_media_ocr_searchable_trgm",
+        }
+        index_rows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT c.relname, i.indisvalid
+                    FROM pg_index i
+                    JOIN pg_class c ON c.oid = i.indexrelid
+                    JOIN pg_namespace n ON n.oid = c.relnamespace
+                    WHERE n.nspname = current_schema()
+                      AND c.relname = ANY(:names)
+                    """
+                ),
+                {"names": sorted(expected_indexes)},
+            )
+        ).all()
+        assert {row.relname: row.indisvalid for row in index_rows} == {
+            name: True for name in expected_indexes
+        }
 
         def schema(c):
             i = inspect(c)

@@ -400,3 +400,16 @@
     margin-top: 10px;
   }
 }
+
+.media-browser__month-spacer,
+.media-browser__day-spacer {
+  pointer-events: none;
+}
+
+.media-browser__month-spacer + .media-browser__day {
+  margin-top: 0;
+}
+
+.media-browser__day-spacer + .media-browser__row {
+  margin-top: 0;
+}

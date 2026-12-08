@@ -1,7 +1,7 @@
 from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 from backend.app.models.media import Media
 from backend.app.models.relations import MediaEntity, MediaEntityType
 from backend.app.models.tags import MediaTag, Tag
@@ -65,7 +65,7 @@ async def test_media_filters_tag_character_ocr_and_nsfw(db_session, make_user, m
 
 @pytest.mark.asyncio
 async def test_media_filters_match_display_form_tag_names(db_session, make_user, make_media):
-    user = await make_user()
+    await make_user()
     full_body = await make_media()
     upper_body = await make_media()
     full_body_tag = Tag(name='full_body', category=0, media_count=1)
@@ -98,7 +98,7 @@ async def test_media_filters_use_effective_classification_overrides(db_session, 
 
 @pytest.mark.asyncio
 async def test_media_filters_media_type_and_captured_at(db_session, make_user, make_media):
-    user = await make_user()
+    await make_user()
     m1 = await make_media()
     m2 = await make_media()
     m1.captured_at = datetime.now(timezone.utc) - timedelta(days=365)
@@ -114,7 +114,7 @@ async def test_media_filters_media_type_and_captured_at(db_session, make_user, m
 
 @pytest.mark.asyncio
 async def test_media_filters_support_uploaded_at_constraints(db_session, make_user, make_media):
-    user = await make_user()
+    await make_user()
     march_match = await make_media()
     future_media = await make_media()
     march_match.uploaded_at = datetime(2026, 3, 29, 12, 0, tzinfo=timezone.utc)
@@ -125,14 +125,101 @@ async def test_media_filters_support_uploaded_at_constraints(db_session, make_us
     rows = (await db_session.execute(stmt)).scalars().all()
     assert {row.id for row in rows} == {march_match.id}
 
-def test_fuzzy_ocr_pattern_helper():
-    assert media_filters._build_fuzzy_ocr_like_pattern("abc") is None
-    pattern = media_filters._build_fuzzy_ocr_like_pattern("ab cd")
-    assert pattern == "%a%b%c%d%"
+@pytest.mark.asyncio
+async def test_media_filters_ocr_override_precedence_and_trgm_fuzzy_match(db_session, make_media):
+    overridden = await make_media()
+    overridden.ocr_text = "old stale dialog"
+    overridden.ocr_text_override = "corrected chaldea quote"
+
+    empty_override = await make_media()
+    empty_override.ocr_text = "welcome to chaldea"
+    empty_override.ocr_text_override = ""
+
+    short_text = await make_media()
+    short_text.ocr_text = "abc"
+    await db_session.flush()
+
+    matched_override = (
+        await db_session.execute(media_filters.apply_ocr_text_filter(select(Media), "corrected"))
+    ).scalars().all()
+    assert {row.id for row in matched_override} == {overridden.id}
+
+    stale_rows = (
+        await db_session.execute(media_filters.apply_ocr_text_filter(select(Media), "stale"))
+    ).scalars().all()
+    assert stale_rows == []
+
+    fuzzy_rows = (
+        await db_session.execute(media_filters.apply_ocr_text_filter(select(Media), "chaldia"))
+    ).scalars().all()
+    assert {row.id for row in fuzzy_rows} == {overridden.id, empty_override.id}
+
+    short_exact = (
+        await db_session.execute(media_filters.apply_ocr_text_filter(select(Media), "abc"))
+    ).scalars().all()
+    assert {row.id for row in short_exact} == {short_text.id}
+
+    short_typo = (
+        await db_session.execute(media_filters.apply_ocr_text_filter(select(Media), "abd"))
+    ).scalars().all()
+    assert short_typo == []
+
+
+@pytest.mark.asyncio
+async def test_media_filters_explain_uses_search_indexes(db_session, make_media):
+    media = await make_media()
+    media.ocr_text = "welcome to chaldea"
+    tag = Tag(name="white_shirt", category=0, media_count=1)
+    db_session.add(tag)
+    await db_session.flush()
+    db_session.add_all([
+        MediaTag(media_id=media.id, tag_id=tag.id, confidence=0.9),
+        MediaEntity(
+            media_id=media.id,
+            entity_type=MediaEntityType.character,
+            name="Saber Alter",
+            role="primary",
+            source="manual",
+            confidence=0.9,
+        ),
+    ])
+    await db_session.flush()
+
+    async def explain(stmt) -> str:
+        await db_session.execute(text("SET LOCAL enable_seqscan = off"))
+        sql = str(
+            stmt.compile(
+                dialect=db_session.bind.dialect,
+                compile_kwargs={"literal_binds": True},
+            )
+        )
+        rows = (await db_session.execute(text(f"EXPLAIN {sql}"))).scalars().all()
+        return "\n".join(rows)
+
+    tag_plan = await explain(
+        media_filters.apply_tag_filters(select(Media), ["white shirt"], None, TagFilterMode.AND)
+    )
+    assert (
+        "ix_tags_normalized_name" in tag_plan
+        or "ix_tags_normalized_name_trgm" in tag_plan
+    ), tag_plan
+
+    char_plan = await explain(
+        media_filters.apply_character_name_filter(select(Media), ["Saber Alter"])
+    )
+    assert (
+        "ix_media_entities_type_normalized_name_media_id" in char_plan
+        or "ix_media_entities_normalized_name_trgm" in char_plan
+    ), char_plan
+
+    ocr_plan = await explain(
+        media_filters.apply_ocr_text_filter(select(Media), "chaldea")
+    )
+    assert "ix_media_ocr_searchable_trgm" in ocr_plan, ocr_plan
 
 @pytest.mark.asyncio
 async def test_media_filters_support_entity_and_or_modes(db_session, make_user, make_media):
-    user = await make_user()
+    await make_user()
     matching_both = await make_media()
     matching_one = await make_media()
     series_match = await make_media()
@@ -150,7 +237,7 @@ async def test_media_filters_support_entity_and_or_modes(db_session, make_user, 
 
 @pytest.mark.asyncio
 async def test_media_filters_match_apostrophe_entity_names(db_session, make_user, make_media):
-    user = await make_user()
+    await make_user()
     match = await make_media()
     other = await make_media()
     db_session.add_all([MediaEntity(media_id=match.id, entity_type=MediaEntityType.character, name="jeanne_d'arc_(fate)", role='primary', source='manual', confidence=0.9), MediaEntity(media_id=other.id, entity_type=MediaEntityType.character, name='jeanne_alter_(fate)', role='primary', source='manual', confidence=0.9)])
@@ -161,7 +248,7 @@ async def test_media_filters_match_apostrophe_entity_names(db_session, make_user
 
 @pytest.mark.asyncio
 async def test_media_filters_match_character_name_on_token_boundaries(db_session, make_user, make_media):
-    user = await make_user()
+    await make_user()
     aru = await make_media()
     koharu = await make_media()
     db_session.add_all([MediaEntity(media_id=aru.id, entity_type=MediaEntityType.character, name='Aru (Blue Archive)', role='primary', source='manual', confidence=0.9), MediaEntity(media_id=koharu.id, entity_type=MediaEntityType.character, name='Koharu (Blue Archive)', role='primary', source='manual', confidence=0.9)])
@@ -171,7 +258,7 @@ async def test_media_filters_match_character_name_on_token_boundaries(db_session
 
 @pytest.mark.asyncio
 async def test_media_filters_support_combined_captured_at_constraints(db_session, make_user, make_media):
-    user = await make_user()
+    await make_user()
     march_match = await make_media()
     future_media = await make_media()
     march_match.captured_at = datetime(2026, 3, 29, 12, 0, tzinfo=timezone.utc)

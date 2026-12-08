@@ -65,24 +65,16 @@ def apply_series_name_filter(stmt, series_names: list[str] | None, mode: TagFilt
 def apply_ocr_text_filter(stmt, ocr_text: str | None):
     if ocr_text and ocr_text.strip():
         term = ocr_text.strip().lower()
-        ocr_text_expr = func.lower(func.coalesce(Media.ocr_text, ""))
-        ocr_override_expr = func.lower(func.coalesce(Media.ocr_text_override, ""))
-        exact_match = or_(
-            ocr_text_expr.contains(term),
-            ocr_override_expr.contains(term),
-        )
-
-        fuzzy_pattern = _build_fuzzy_ocr_like_pattern(term)
-        if not fuzzy_pattern:
-            return stmt.where(exact_match)
-
-        normalized_ocr_text_expr = func.regexp_replace(ocr_text_expr, r"[^a-z0-9]+", "", "g")
-        normalized_ocr_override_expr = func.regexp_replace(ocr_override_expr, r"[^a-z0-9]+", "", "g")
-        fuzzy_match = or_(
-            normalized_ocr_text_expr.like(fuzzy_pattern),
-            normalized_ocr_override_expr.like(fuzzy_pattern),
-        )
-        stmt = stmt.where(or_(exact_match, fuzzy_match))
+        exact_match = Media.ocr_searchable.contains(term, autoescape=True)
+        alnum_term = re.sub(r"[^a-z0-9]+", "", term)
+        if len(alnum_term) >= 4:
+            return stmt.where(
+                or_(
+                    exact_match,
+                    Media.ocr_searchable.bool_op("%>")(term),
+                )
+            )
+        return stmt.where(exact_match)
     return stmt
 
 
@@ -183,36 +175,13 @@ def apply_sensitive_list_filter(stmt, user: User, sensitive: SensitiveFilter):
     return stmt
 
 
-def _build_fuzzy_ocr_like_pattern(term: str) -> str | None:
-    normalized = re.sub(r"[^a-z0-9]+", "", term.lower())
-    if len(normalized) < 4:
-        return None
-    # Insert SQL wildcards between characters to tolerate OCR noise inside words
-    return "%" + "%".join(normalized) + "%"
-
-
-def _normalized_entity_name_expr():
-    return func.btrim(
-        func.regexp_replace(func.lower(func.coalesce(MediaEntity.name, "")), r"[^a-z0-9]+", "_", "g"),
-        "_",
-    )
-
-
-def _normalized_tag_name_expr():
-    return func.btrim(
-        func.regexp_replace(func.lower(func.coalesce(Tag.name, "")), r"[^a-z0-9]+", "_", "g"),
-        "_",
-    )
-
-
 def _tag_name_conditions(tags: list[str]) -> list:
-    normalized_tag_name = _normalized_tag_name_expr()
     conditions = []
     for tag_name in tags:
         cleaned = tag_name.strip()
         normalized = normalize_metadata_search(cleaned)
         if normalized:
-            conditions.append(or_(Tag.name == cleaned, normalized_tag_name == normalized))
+            conditions.append(or_(Tag.name == cleaned, Tag.normalized_name == normalized))
     return conditions
 
 
@@ -229,12 +198,11 @@ def _apply_entity_name_filter(stmt, entity_type: MediaEntityType, names: list[st
     if not normalized_queries:
         return stmt
 
-    normalized_entity_name = _normalized_entity_name_expr()
     def matches_query(query: str):
         return or_(
-            normalized_entity_name == query,
+            MediaEntity.normalized_name == query,
             *[
-                normalized_entity_name.like(pattern, escape="\\")
+                MediaEntity.normalized_name.like(pattern, escape="\\")
                 for pattern in normalized_token_sequence_like_patterns(query)
             ],
         )

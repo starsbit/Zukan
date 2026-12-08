@@ -6,12 +6,15 @@ import enum
 import uuid
 from datetime import datetime
 from sqlalchemy import (
+    Computed,
     DateTime,
     Enum,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
+    Text,
     UniqueConstraint,
     func,
 )
@@ -27,10 +30,33 @@ class MediaTagSource(str, enum.Enum):
 
 
 class Tag(Base):
-    __table_args__ = (UniqueConstraint("name", name="uq_tags_name"),)
+    __table_args__ = (
+        UniqueConstraint("name", name="uq_tags_name"),
+        Index("ix_tags_normalized_name", "normalized_name"),
+        Index(
+            "ix_tags_normalized_name_trgm",
+            "normalized_name",
+            postgresql_using="gin",
+            postgresql_ops={"normalized_name": "gin_trgm_ops"},
+        ),
+        Index(
+            "ix_tags_name_trgm",
+            "name",
+            postgresql_using="gin",
+            postgresql_ops={"name": "gin_trgm_ops"},
+        ),
+    )
     __tablename__ = "tags"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    normalized_name: Mapped[str] = mapped_column(
+        Text,
+        Computed(
+            "btrim(regexp_replace(lower(coalesce(name, '')), '[^a-z0-9]+', '_', 'g'), '_')",
+            persisted=True,
+        ),
+        nullable=False,
+    )
     category: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     media_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     media_tags: Mapped[list["MediaTag"]] = relationship(

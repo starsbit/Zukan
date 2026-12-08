@@ -116,55 +116,71 @@
           [class.media-browser__month--skeleton]="monthGroup.skeletonHeight != null"
           [style.height.px]="monthGroup.skeletonHeight ?? null"
         >
-          @for (group of monthGroup.days; track group.date) {
+          @if (monthGroup.topSpacerHeight > 0) {
+            <div
+              class="media-browser__month-spacer"
+              [style.height.px]="monthGroup.topSpacerHeight"
+              aria-hidden="true"
+            ></div>
+          }
+
+          @for (daySlice of monthGroup.days; track daySlice.group.date) {
             <section
               class="media-browser__day"
-              [class.media-browser__day--skeleton]="group.isSkeleton"
-              [id]="sectionId(group.date)"
-              [attr.data-date]="group.date"
-              (mouseenter)="!group.isSkeleton && onDayHover(group.date)"
-              (mouseleave)="!group.isSkeleton && onDayHover(null)"
+              [class.media-browser__day--skeleton]="daySlice.group.isSkeleton"
+              [id]="sectionId(daySlice.group.date)"
+              [attr.data-date]="daySlice.group.date"
+              (mouseenter)="!daySlice.group.isSkeleton && onDayHover(daySlice.group.date)"
+              (mouseleave)="!daySlice.group.isSkeleton && onDayHover(null)"
             >
               <header class="media-browser__day-header">
-                <h2>{{ group.label }}</h2>
+                <h2>{{ daySlice.group.label }}</h2>
                 <div
                   class="media-browser__day-header-actions"
                   [class.media-browser__day-header-actions--with-selection]="
                     allowSelection() &&
-                    !group.isSkeleton &&
-                    (hoveredDay() === group.date || isDaySelected(group) || isSelectionMode())
+                    !daySlice.group.isSkeleton &&
+                    (hoveredDay() === daySlice.group.date || isDaySelected(daySlice.group) || isSelectionMode())
                   "
                 >
-                  <span>{{ group.itemCount }} item{{ group.itemCount === 1 ? '' : 's' }}</span>
-                  @if (allowSelection() && !group.isSkeleton) {
+                  <span>{{ daySlice.group.itemCount }} item{{ daySlice.group.itemCount === 1 ? '' : 's' }}</span>
+                  @if (allowSelection() && !daySlice.group.isSkeleton) {
                     <button
                       mat-icon-button
                       class="media-browser__day-selection-button"
                       [class.media-browser__day-selection-button--visible]="
-                        hoveredDay() === group.date || isDaySelected(group) || isSelectionMode()
+                        hoveredDay() === daySlice.group.date || isDaySelected(daySlice.group) || isSelectionMode()
                       "
-                      [class.media-browser__day-selection-button--selected]="isDaySelected(group)"
+                      [class.media-browser__day-selection-button--selected]="isDaySelected(daySlice.group)"
                       type="button"
                       [attr.aria-label]="
-                        isDaySelected(group) ? 'Unselect date group' : 'Select date group'
+                        isDaySelected(daySlice.group) ? 'Unselect date group' : 'Select date group'
                       "
-                      [attr.aria-pressed]="isDaySelected(group)"
+                      [attr.aria-pressed]="isDaySelected(daySlice.group)"
                       [attr.tabindex]="
-                        hoveredDay() === group.date || isDaySelected(group) || isSelectionMode()
+                        hoveredDay() === daySlice.group.date || isDaySelected(daySlice.group) || isSelectionMode()
                           ? 0
                           : -1
                       "
-                      (click)="toggleDaySelection(group, $event)"
+                      (click)="toggleDaySelection(daySlice.group, $event)"
                     >
                       <mat-icon aria-hidden="true">{{
-                        isDaySelected(group) ? 'check_circle' : 'radio_button_unchecked'
+                        isDaySelected(daySlice.group) ? 'check_circle' : 'radio_button_unchecked'
                       }}</mat-icon>
                     </button>
                   }
                 </div>
               </header>
 
-              @for (row of group.rows; track row.key) {
+              @if (daySlice.topSpacerHeight > 0) {
+                <div
+                  class="media-browser__day-spacer"
+                  [style.height.px]="daySlice.topSpacerHeight"
+                  aria-hidden="true"
+                ></div>
+              }
+
+              @for (row of daySlice.visibleRows; track row.key) {
                 <div class="media-browser__row" [style.height.px]="row.height">
                   @for (item of row.items; track item.media?.id ?? $index) {
                     <div class="media-browser__cell" [style.width.px]="item.width">
@@ -190,7 +206,23 @@
                   }
                 </div>
               }
+
+              @if (daySlice.bottomSpacerHeight > 0) {
+                <div
+                  class="media-browser__day-spacer"
+                  [style.height.px]="daySlice.bottomSpacerHeight"
+                  aria-hidden="true"
+                ></div>
+              }
             </section>
+          }
+
+          @if (monthGroup.bottomSpacerHeight > 0) {
+            <div
+              class="media-browser__month-spacer"
+              [style.height.px]="monthGroup.bottomSpacerHeight"
+              aria-hidden="true"
+            ></div>
           }
         </section>
       }

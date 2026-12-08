@@ -76,9 +76,6 @@ from backend.app.utils.thumbnails import (
 )
 
 logger = logging.getLogger("backend.app")
-tag_queue: asyncio.Queue = asyncio.Queue()
-embedding_backfill_queue: asyncio.Queue = asyncio.Queue()
-post_tag_queue: asyncio.Queue = asyncio.Queue()
 
 CONTROL_JOB_TYPES = (
     BackgroundJobType.RELOAD_TAGGER,
@@ -681,39 +678,6 @@ async def _handle_embedding_backfill_job(job: BackgroundJob) -> None:
     await _execute_embedding_backfill(job.entity_id)
 
 
-async def tagging_worker():
-    active_tag_queue = _main_dep("tag_queue", tag_queue)
-    active_post_tag_queue = _main_dep("post_tag_queue", post_tag_queue)
-    while True:
-        media_id: uuid.UUID = await active_tag_queue.get()
-        try:
-            await _execute_tag_media(media_id)
-            if settings.post_tag_worker_count > 0:
-                await active_post_tag_queue.put(media_id)
-        except StorageUnavailable:
-            await active_tag_queue.put(media_id)
-        except Exception:
-            pass
-        finally:
-            active_tag_queue.task_done()
-            release_freed_memory()
-
-
-async def post_tag_worker():
-    active_post_tag_queue = _main_dep("post_tag_queue", post_tag_queue)
-    while True:
-        media_id: uuid.UUID = await active_post_tag_queue.get()
-        try:
-            await _execute_post_tag_media(media_id)
-        except StorageUnavailable:
-            await active_post_tag_queue.put(media_id)
-        except Exception:
-            pass
-        finally:
-            active_post_tag_queue.task_done()
-            release_freed_memory()
-
-
 async def _run_library_enrichment_after_post_tag(db, media_id: uuid.UUID) -> None:
     enrichment_cls = _main_dep(
         "MediaLibraryEnrichmentService", MediaLibraryEnrichmentService
@@ -735,23 +699,6 @@ async def _run_library_enrichment_after_post_tag(db, media_id: uuid.UUID) -> Non
             media_id,
             {entity_type.value: names for entity_type, names in result.applied.items()},
         )
-
-
-async def embedding_backfill_worker():
-    active_backfill_queue = _main_dep(
-        "embedding_backfill_queue", embedding_backfill_queue
-    )
-    while True:
-        item_id: uuid.UUID = await active_backfill_queue.get()
-        try:
-            await _execute_embedding_backfill(item_id)
-        except StorageUnavailable:
-            await active_backfill_queue.put(item_id)
-        except Exception:
-            pass
-        finally:
-            active_backfill_queue.task_done()
-            release_freed_memory()
 
 
 async def trash_purge_worker() -> None:

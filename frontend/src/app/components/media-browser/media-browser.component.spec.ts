@@ -1091,4 +1091,179 @@ describe('MediaBrowserComponent', () => {
     fixture.detectChanges();
     expect(restoreSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('bounds mounted media cards via within-month row virtualization for a 600-item month', async () => {
+    await configureBrowserTestingModule();
+
+    const items = Array.from({ length: 600 }, (_, index) => makeMedia(`m-${index}`, 1200, 900));
+    const fixture = TestBed.createComponent(MediaBrowserComponent);
+    fixture.componentRef.setInput('dayGroups', [
+      {
+        date: '2026-03-28',
+        label: 'March 28, 2026',
+        items,
+      },
+    ] satisfies DayGroup[]);
+    fixture.componentRef.setInput('timeline', [{ year: 2026, month: 3, count: 600 }]);
+    fixture.componentInstance.contentWidth.set(1200);
+    fixture.detectChanges();
+
+    const cards = fixture.nativeElement.querySelectorAll('zukan-media-card[data-media-id]');
+    expect(cards.length).toBeGreaterThan(0);
+    expect(cards.length).toBeLessThan(120);
+    expect(fixture.nativeElement.querySelector('.media-browser__day-spacer')).not.toBeNull();
+  });
+
+  it('selects ALL items in a partially-virtualized day when toggleDaySelection is triggered', async () => {
+    await configureBrowserTestingModule();
+
+    const items = Array.from({ length: 600 }, (_, index) => makeMedia(`day-item-${index}`, 1200, 900));
+    const fixture = TestBed.createComponent(MediaBrowserComponent);
+    fixture.componentRef.setInput('dayGroups', [
+      {
+        date: '2026-03-28',
+        label: 'March 28, 2026',
+        items,
+      },
+    ] satisfies DayGroup[]);
+    fixture.componentRef.setInput('timeline', [{ year: 2026, month: 3, count: 600 }]);
+    fixture.componentInstance.contentWidth.set(1200);
+    fixture.detectChanges();
+
+    const selectDayBtn = fixture.nativeElement.querySelector(
+      '.media-browser__day-selection-button',
+    ) as HTMLButtonElement | null;
+    expect(selectDayBtn).not.toBeNull();
+
+    selectDayBtn!.click();
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.selectionCount()).toBe(600);
+    expect(fixture.componentInstance.isMediaSelected('day-item-0')).toBe(true);
+    expect(fixture.componentInstance.isMediaSelected('day-item-599')).toBe(true);
+    expect(selectDayBtn!.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('scrolls to and mounts an unmounted bottom card inside a huge month on revealMedia', async () => {
+    await configureBrowserTestingModule();
+
+    const items = Array.from({ length: 600 }, (_, index) => makeMedia(`huge-${index}`, 1200, 900));
+    const fixture = TestBed.createComponent(MediaBrowserComponent);
+    fixture.componentRef.setInput('dayGroups', [
+      {
+        date: '2026-03-28',
+        label: 'March 28, 2026',
+        items,
+      },
+    ] satisfies DayGroup[]);
+    fixture.componentRef.setInput('timeline', [{ year: 2026, month: 3, count: 600 }]);
+    fixture.componentInstance.contentWidth.set(1200);
+    fixture.detectChanges();
+
+    const list = fixture.nativeElement.querySelector('.media-browser__list') as HTMLElement;
+    placeContentAtDocumentTop(list);
+    expect(
+      fixture.nativeElement.querySelector('zukan-media-card[data-media-id="huge-599"]'),
+    ).toBeNull();
+
+    const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation((options?: ScrollToOptions | number) => {
+      if (typeof options === 'object' && options?.top !== undefined) {
+        setWindowScrollY(options.top);
+      }
+    });
+    const queuedFrames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      queuedFrames.push(cb);
+      return queuedFrames.length;
+    });
+
+    fixture.componentInstance.revealMedia('huge-599', true, '2026-03');
+    fixture.detectChanges();
+    queuedFrames.shift()?.(0);
+    fixture.detectChanges();
+
+    expect(scrollToSpy).toHaveBeenCalled();
+    const targetCard = fixture.nativeElement.querySelector(
+      'zukan-media-card[data-media-id="huge-599"]',
+    ) as HTMLElement | null;
+    expect(targetCard).not.toBeNull();
+    expect(targetCard!.classList).toContain('media-browser__card--highlight');
+  });
+
+  it('defers caching measuredMonthHeights until the next frame when dayHeaderHeight changes', async () => {
+    await configureBrowserTestingModule();
+
+    const queuedFrames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      queuedFrames.push(cb);
+      return queuedFrames.length;
+    });
+
+    const fixture = TestBed.createComponent(MediaBrowserComponent);
+    fixture.componentRef.setInput('dayGroups', [
+      {
+        date: '2026-03-28',
+        label: 'March 28, 2026',
+        items: [makeMedia('hdr-1', 1200, 900)],
+      },
+    ] satisfies DayGroup[]);
+    fixture.componentRef.setInput('timeline', [{ year: 2026, month: 3, count: 1 }]);
+    fixture.componentInstance.contentWidth.set(700);
+    fixture.detectChanges();
+
+    const header = fixture.nativeElement.querySelector(
+      '.media-browser__day-header',
+    ) as HTMLElement;
+    const monthEl = fixture.nativeElement.querySelector(
+      '.media-browser__month',
+    ) as HTMLElement;
+    expect(header).not.toBeNull();
+    expect(monthEl).not.toBeNull();
+
+    vi.spyOn(header, 'getBoundingClientRect').mockReturnValue({
+      top: 0,
+      bottom: 60,
+      left: 0,
+      right: 700,
+      width: 700,
+      height: 60,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    let monthHeight = 310;
+    vi.spyOn(monthEl, 'getBoundingClientRect').mockImplementation(() => ({
+      top: 0,
+      bottom: monthHeight,
+      left: 0,
+      right: 700,
+      width: 700,
+      height: monthHeight,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    }));
+
+    const internal = fixture.componentInstance as unknown as {
+      metricsFrameId: number | null;
+      measuredDayHeaderWidth: number | null;
+      measuredMonthHeights: { (): Record<string, number>; set(v: Record<string, number>): void };
+      syncMonthMetrics: () => void;
+    };
+    internal.metricsFrameId = null;
+    internal.measuredDayHeaderWidth = null;
+    internal.measuredMonthHeights.set({});
+    queuedFrames.length = 0;
+
+    // First sync updates dayHeaderHeight from 42 -> 60 and defers month measurement.
+    internal.syncMonthMetrics();
+    expect(internal.measuredMonthHeights()['2026-03']).toBeUndefined();
+    expect(queuedFrames.length).toBeGreaterThan(0);
+
+    // Next frame measures the re-rendered month height cleanly.
+    monthHeight = 328;
+    fixture.detectChanges();
+    queuedFrames.shift()?.(0);
+    expect(internal.measuredMonthHeights()['2026-03']).toBe(328);
+  });
 });

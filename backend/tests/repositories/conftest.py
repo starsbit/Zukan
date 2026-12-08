@@ -7,18 +7,18 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from testcontainers.postgres import PostgresContainer
 from backend.app.database.base import Base
-from backend.app.models.albums import Album, AlbumMedia
+from backend.app.models.albums import Album, AlbumMedia  # noqa: F401
 from backend.app.models.app_settings import AppSettings  # noqa: F401
-from backend.app.models.auth import RefreshToken, User
+from backend.app.models.auth import RefreshToken, User  # noqa: F401
 from backend.app.models.background_jobs import BackgroundJob  # noqa: F401
-from backend.app.models.embeddings import MediaEmbedding
-from backend.app.models.library_classification import LibraryClassificationFeedback
+from backend.app.models.embeddings import MediaEmbedding  # noqa: F401
+from backend.app.models.library_classification import LibraryClassificationFeedback  # noqa: F401
 from backend.app.models.media import Media, MediaType, ProcessingStatus, TaggingStatus
-from backend.app.models.media_interactions import UserFavorite
-from backend.app.models.notifications import Notification, NotificationType
-from backend.app.models.processing import BatchStatus, BatchType, ImportBatch, ImportBatchItem, ItemStatus
-from backend.app.models.relations import MediaEntity, MediaEntityType, MediaExternalRef
-from backend.app.models.tags import MediaTag, Tag
+from backend.app.models.media_interactions import UserFavorite  # noqa: F401
+from backend.app.models.notifications import Notification, NotificationType  # noqa: F401
+from backend.app.models.processing import BatchStatus, BatchType, ImportBatch, ImportBatchItem, ItemStatus  # noqa: F401
+from backend.app.models.relations import MediaEntity, MediaEntityType, MediaExternalRef  # noqa: F401
+from backend.app.models.tags import MediaTag, Tag  # noqa: F401
 
 def _to_async_url(url: str) -> str:
     if url.startswith("postgresql+psycopg2://"):
@@ -44,6 +44,7 @@ async def db_engine(postgres_async_url: str):
     engine = create_async_engine(postgres_async_url)
     async with engine.begin() as conn:
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+        await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
         await conn.run_sync(Base.metadata.create_all)
     try:
         yield engine

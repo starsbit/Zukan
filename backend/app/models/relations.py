@@ -6,12 +6,14 @@ import uuid
 from datetime import datetime
 from enum import Enum
 from sqlalchemy import (
+    Computed,
     DateTime,
     Float,
     ForeignKey,
     Index,
     Integer,
     String,
+    Text,
     UniqueConstraint,
     func,
 )
@@ -29,6 +31,18 @@ class OwnedEntity(Base):
     __table_args__ = (
         UniqueConstraint(
             "entity_type", "normalized_name", name="uq_entities_type_normalized_name"
+        ),
+        Index(
+            "ix_owned_entities_normalized_name_trgm",
+            "normalized_name",
+            postgresql_using="gin",
+            postgresql_ops={"normalized_name": "gin_trgm_ops"},
+        ),
+        Index(
+            "ix_owned_entities_name_trgm",
+            "name",
+            postgresql_using="gin",
+            postgresql_ops={"name": "gin_trgm_ops"},
         ),
     )
     __tablename__ = "owned_entities"
@@ -59,6 +73,18 @@ class MediaEntity(Base):
     __table_args__ = (
         Index("idx_media_entities_type_name_media_id", "entity_type", "name", "media_id"),
         Index("ix_media_entities_entity_id_media_id", "entity_id", "media_id"),
+        Index(
+            "ix_media_entities_type_normalized_name_media_id",
+            "entity_type",
+            "normalized_name",
+            "media_id",
+        ),
+        Index(
+            "ix_media_entities_normalized_name_trgm",
+            "normalized_name",
+            postgresql_using="gin",
+            postgresql_ops={"normalized_name": "gin_trgm_ops"},
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -75,6 +101,14 @@ class MediaEntity(Base):
         nullable=True,
     )
     name: Mapped[str] = mapped_column(String(512), nullable=False)
+    normalized_name: Mapped[str] = mapped_column(
+        Text,
+        Computed(
+            "btrim(regexp_replace(lower(coalesce(name, '')), '[^a-z0-9]+', '_', 'g'), '_')",
+            persisted=True,
+        ),
+        nullable=False,
+    )
     role: Mapped[str] = mapped_column(String(64), nullable=False)
     source: Mapped[str] = mapped_column(String(32), nullable=False)
     confidence: Mapped[float | None] = mapped_column(Float, nullable=True)

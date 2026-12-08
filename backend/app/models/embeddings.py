@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from sqlalchemy import DateTime, ForeignKey, String, func
+from sqlalchemy import DateTime, ForeignKey, Index, String, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from backend.app.database import Base
@@ -10,6 +10,14 @@ from backend.app.ml.embedding import EMBEDDING_DIMENSIONS
 
 class MediaEmbedding(Base):
     __tablename__ = "media_embeddings"
+    __table_args__ = (
+        Index(
+            "ix_media_embeddings_embedding_cosine",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+    )
     media_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("media.id", ondelete="CASCADE"), primary_key=True
     )

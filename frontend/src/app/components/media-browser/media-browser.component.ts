@@ -21,6 +21,7 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { MatButtonModule } from '@angular/material/button';
+import { MatCard, MatCardContent, MatCardHeader, MatCardTitle } from '@angular/material/card';
 import { MatDialog } from '@angular/material/dialog';
 import { MatIconModule } from '@angular/material/icon';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
@@ -28,55 +29,59 @@ import { MatToolbarModule } from '@angular/material/toolbar';
 import { MatTooltipModule } from '@angular/material/tooltip';
 import { NavigationEnd, Router } from '@angular/router';
 import { EMPTY, catchError } from 'rxjs';
-import { TodayStoryItem } from '../../models/today-stories';
-import { GalleryTimelineMonth, GalleryTimelineYear } from '../../models/gallery-browser';
+import { GalleryTimelineMonth } from '../../models/gallery-browser';
 import { MediaRead } from '../../models/media';
-import { ConfirmDialogService } from '../../services/confirm-dialog.service';
-import { AlbumStore } from '../../services/album.store';
-import { GalleryStore } from '../../services/gallery.store';
-import { UploadTrackerService } from '../../services/upload-tracker.service';
 import { TimelineBucket } from '../../models/timeline';
+import { TodayStoryItem } from '../../models/today-stories';
+import { AlbumStore } from '../../services/album.store';
+import { ConfirmDialogService } from '../../services/confirm-dialog.service';
+import { GalleryStore } from '../../services/gallery.store';
+import { MediaNavigator, parseMediaUrl } from '../../services/media-navigator.service';
+import { MediaService } from '../../services/media.service';
+import { UploadTrackerService } from '../../services/upload-tracker.service';
+import { MediaSearchParams } from '../../services/web/media-client.service';
 import { DayGroup } from '../../utils/gallery-grouping.utils';
+import {
+  DAY_HEADER_ESTIMATE,
+  JustifiedDayGroup,
+  MonthLayoutSpacing,
+  MonthMetric,
+  MonthRowLayout,
+  VirtualMonthSlice,
+  buildJustifiedMonthGroups,
+  buildMonthRowLayout,
+  buildRenderedMonthMetrics,
+  buildTimelineYearEntries,
+  buildVirtualMonthMetrics,
+  buildVirtualMonthSlices,
+  computeEstimateScale,
+  findMediaVerticalOffsetInMonth,
+  formatMonthKey,
+  monthLayoutSpacingForViewport,
+} from '../../utils/justified-layout.utils';
+import { TodayStoriesRailComponent } from '../today-stories/today-stories-rail.component';
+import { MediaBrowserBulkActions } from './media-browser-bulk-actions';
+import {
+  ScrollAnchor,
+  computeScrollAnchorRestoreDelta,
+  findActiveMonthMetric,
+  findScrollAnchor,
+  hasScrollAnchorShifted,
+  isElementInViewport,
+  localTopToProgress,
+  measureOffsetWithinContent as measureElementOffsetWithinContent,
+  progressToLocalTop,
+  readDocumentScrollTop,
+  readViewportHeight,
+  viewportShowsListElement,
+} from './media-browser-scroll-anchor';
 import { MediaCardComponent } from './media-card/media-card.component';
 import { MediaTimelineComponent } from './media-timeline/media-timeline.component';
-import { TodayStoriesRailComponent } from '../today-stories/today-stories-rail.component';
-import { MatCard, MatCardContent, MatCardHeader, MatCardTitle } from '@angular/material/card';
-import {
-  AlbumPickerDialogComponent,
-  AlbumPickerDialogValue,
-} from '../album/album-picker-dialog/album-picker-dialog.component';
-import {
-  BulkMetadataDialogComponent,
-  BulkMetadataDialogResult,
-} from './bulk-metadata-dialog/bulk-metadata-dialog.component';
-import { MediaSearchParams } from '../../services/web/media-client.service';
-import { MediaService } from '../../services/media.service';
-import { MediaNavigator, parseMediaUrl } from '../../services/media-navigator.service';
-import {
-  JustifiedDayGroup,
-  JustifiedMonthGroup,
-  MonthMetric,
-  buildSkeletonDayGroup,
-  clampNumber,
-  estimateBucketHeight,
-  estimateMonthGroupHeight,
-  gridGap,
-  justifyRows,
-  preferredRowHeight,
-} from '../../utils/justified-layout.utils';
 
 interface LayerOpenPoint {
   mediaId: string;
   query: string;
   viewportTop: number | null;
-}
-
-interface ScrollAnchor {
-  element: HTMLElement;
-  top: number;
-  month: HTMLElement | null;
-  monthTop: number;
-  scrollY: number;
 }
 
 const WIDTH_FALLBACK = 1200;
@@ -155,10 +160,63 @@ export class MediaBrowserComponent {
   readonly isEmpty = computed(
     () => !this.loading() && this.dayGroups().length === 0 && this.timeline().length === 0,
   );
-  readonly justifiedMonthGroups = computed(() => this.buildJustifiedMonthGroups());
-  readonly virtualMonthMetrics = computed(() => this.buildVirtualMonthMetrics());
-  readonly renderedMonthMetrics = computed(() => this.buildRenderedMonthMetrics());
-  readonly virtualMonthGroups = computed(() => this.buildVirtualMonthGroups());
+  readonly justifiedMonthGroups = computed(() =>
+    buildJustifiedMonthGroups({
+      dayGroups: this.dayGroups(),
+      timeline: this.timeline(),
+      contentWidth: this.contentWidth(),
+      includeSkeletons: () => this.loading() || Boolean(this.galleryStore.hasMore?.()),
+      formatMonthLabel: (year, month) => this.formatMonthLabel(year, month),
+    }),
+  );
+  readonly monthLayoutSpacing = computed<MonthLayoutSpacing>(() => {
+    const contentWidth = this.contentWidth();
+    const viewportWidth =
+      typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : contentWidth;
+    return monthLayoutSpacingForViewport(viewportWidth, this.measuredDayHeaderHeight());
+  });
+  readonly monthRowLayouts = computed<Map<string, MonthRowLayout>>(() => {
+    const spacing = this.monthLayoutSpacing();
+    const map = new Map<string, MonthRowLayout>();
+    for (const group of this.justifiedMonthGroups()) {
+      map.set(this.monthKey(group.year, group.month), buildMonthRowLayout(group, spacing));
+    }
+    return map;
+  });
+  readonly virtualMonthMetrics = computed(() =>
+    buildVirtualMonthMetrics({
+      buckets: this.timeline(),
+      justifiedGroups: this.justifiedMonthGroups(),
+      measuredHeights: this.measuredMonthHeights(),
+      layouts: this.monthRowLayouts(),
+      loadedCounts: this.loadedCountsByMonth(),
+      contentWidth: this.contentWidth(),
+      estimateScale: this.estimateScale(),
+    }),
+  );
+  readonly renderedMonthMetrics = computed(() =>
+    buildRenderedMonthMetrics(
+      this.virtualMonthMetrics(),
+      this.scrollTop(),
+      this.viewportHeight(),
+      VIRTUAL_OVERSCAN_PX,
+    ),
+  );
+  readonly virtualMonthGroups = computed<VirtualMonthSlice[]>(() =>
+    buildVirtualMonthSlices({
+      timeline: this.timeline(),
+      justifiedGroups: this.justifiedMonthGroups(),
+      virtualMetrics: this.virtualMonthMetrics(),
+      renderedMetrics: this.renderedMonthMetrics(),
+      layouts: this.monthRowLayouts(),
+      spacing: this.monthLayoutSpacing(),
+      scrollTop: this.scrollTop(),
+      viewportHeight: this.viewportHeight(),
+      contentWidth: this.contentWidth(),
+      monthHasMore: (key) => Boolean(this.galleryStore.monthMap().get(key)?.hasMore),
+      formatMonthLabel: (year, month) => this.formatMonthLabel(year, month),
+    }),
+  );
   readonly totalVirtualHeight = computed(() => {
     const metrics = this.virtualMonthMetrics();
     const last = metrics[metrics.length - 1];
@@ -173,7 +231,20 @@ export class MediaBrowserComponent {
     }
     return Math.max(this.totalVirtualHeight() - (last.offset + last.height), 0);
   });
-  readonly timelineEntries = computed(() => this.buildTimelineEntries());
+  readonly timelineEntries = computed(() => {
+    const renderedMonthKeys = new Set(
+      this.virtualMonthGroups()
+        .filter(
+          (mg) =>
+            mg.days.some((d) => !d.group.isSkeleton) ||
+            (mg.skeletonHeight == null && mg.topSpacerHeight + mg.bottomSpacerHeight > 0),
+        )
+        .map((mg) => this.monthKey(mg.year, mg.month)),
+    );
+    return buildTimelineYearEntries(this.timeline(), renderedMonthKeys, (year, month) =>
+      this.monthSectionId(year, month),
+    );
+  });
   readonly allMediaIds = computed(() =>
     this.dayGroups().flatMap((group) => group.items.map((item) => item.id)),
   );
@@ -183,6 +254,20 @@ export class MediaBrowserComponent {
   readonly isAllSelected = computed(() => {
     const allIds = this.allMediaIds();
     return allIds.length > 0 && allIds.every((id) => this.selectedIdSet().has(id));
+  });
+
+  private readonly bulkActions = new MediaBrowserBulkActions({
+    destroyRef: this.destroyRef,
+    albumStore: this.albumStore,
+    confirmDialog: this.confirmDialog,
+    dialog: this.dialog,
+    galleryStore: this.galleryStore,
+    uploadTracker: this.uploadTracker,
+    snackBar: this.snackBar,
+    mediaService: this.mediaService,
+    getSelectedIds: () => this.selectedIds(),
+    getSelectedMedia: () => this.selectedMedia(),
+    clearSelection: () => this.clearSelection(),
   });
 
   private resizeObserver?: ResizeObserver;
@@ -199,6 +284,8 @@ export class MediaBrowserComponent {
   private readonly scrollTop = signal(0);
   private readonly viewportHeight = signal(900);
   private readonly measuredMonthHeights = signal<Record<string, number>>({});
+  private readonly measuredDayHeaderHeight = signal(DAY_HEADER_ESTIMATE);
+  private measuredDayHeaderWidth: number | null = null;
   private readonly estimateScale = signal(1);
   private scrollAnchor: ScrollAnchor | null = null;
   private anchorRestorePending = false;
@@ -221,9 +308,7 @@ export class MediaBrowserComponent {
 
     effect(() => {
       const dayGroups = this.dayGroups();
-      untracked(() => {
-        this.reconcileSelection(dayGroups);
-      });
+      untracked(() => this.reconcileSelection(dayGroups));
     });
 
     effect(() => {
@@ -252,7 +337,7 @@ export class MediaBrowserComponent {
           this.restoreScrollAnchor();
           return;
         }
-        if (this.hasScrollAnchorShifted()) {
+        if (hasScrollAnchorShifted(this.scrollAnchor, readDocumentScrollTop())) {
           this.restoreScrollAnchor();
         }
       },
@@ -301,7 +386,7 @@ export class MediaBrowserComponent {
   }
 
   monthKey(year: number, month: number): string {
-    return `${year}-${String(month).padStart(2, '0')}`;
+    return formatMonthKey(year, month);
   }
 
   onMediaActivated(media: MediaRead): void {
@@ -311,20 +396,26 @@ export class MediaBrowserComponent {
   }
 
   onStoryReveal(item: TodayStoryItem): void {
-    this.galleryStore.ensureMediaLoaded(item)
+    this.galleryStore
+      .ensureMediaLoaded(item)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe((found) => {
         if (!found) {
-          this.snackBar.open('Could not find this memory in the timeline.', 'Close', { duration: 3500 });
+          this.snackBar.open('Could not find this memory in the timeline.', 'Close', {
+            duration: 3500,
+          });
           return;
         }
         const monthKey = (item.metadata.captured_at || item.uploaded_at).slice(0, 7);
-        afterNextRender(() => this.revealMedia(item.id, true, monthKey), { injector: this.injector });
+        afterNextRender(() => this.revealMedia(item.id, true, monthKey), {
+          injector: this.injector,
+        });
       });
   }
 
   onStoryOpen(item: TodayStoryItem): void {
-    this.galleryStore.ensureMediaLoaded(item)
+    this.galleryStore
+      .ensureMediaLoaded(item)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(() => this.onMediaActivated(item));
   }
@@ -336,32 +427,26 @@ export class MediaBrowserComponent {
       return;
     }
 
-    const key = monthKey ?? this.dayGroups()
-      .find((group) => group.items.some((item) => item.id === mediaId))
-      ?.date.slice(0, 7);
+    const key =
+      monthKey ??
+      this.dayGroups()
+        .find((group) => group.items.some((item) => item.id === mediaId))
+        ?.date.slice(0, 7);
     const metric = this.virtualMonthMetrics().find((candidate) => candidate.key === key);
     if (!metric) {
       this.centerCardWhenRendered(mediaId, highlight, REVEAL_MAX_FRAMES);
       return;
     }
 
-    this.scrollDocumentToLocalTop(metric.offset);
+    const layout = key ? this.monthRowLayouts().get(key) : undefined;
+    const rowOffset = layout ? findMediaVerticalOffsetInMonth(layout, mediaId) : null;
+    const targetLocalTop = rowOffset
+      ? Math.max(metric.offset + rowOffset.top + rowOffset.height / 2 - this.viewportHeight() / 2, 0)
+      : metric.offset;
+    this.scrollDocumentToLocalTop(targetLocalTop);
     this.scrollTop.set(this.readLocalScrollTop());
     this.ensureRenderedMonthsLoaded();
     this.centerCardWhenRendered(mediaId, highlight, REVEAL_MAX_FRAMES);
-  }
-
-  private centerCardWhenRendered(mediaId: string, highlight: boolean, framesLeft: number): void {
-    requestAnimationFrame(() => {
-      const target = this.findMediaCardElement(mediaId);
-      if (target) {
-        this.centerCard(target, highlight);
-        return;
-      }
-      if (framesLeft > 0) {
-        this.centerCardWhenRendered(mediaId, highlight, framesLeft - 1);
-      }
-    });
   }
 
   onFavoriteToggled(media: MediaRead): void {
@@ -399,187 +484,35 @@ export class MediaBrowserComponent {
     this.selectedIds.set(Array.from(set));
   }
 
-  onDaySelectionClick(event: Event): void {
-    event.stopPropagation();
-  }
-
   clearSelection(): void {
     this.selectedIds.set([]);
   }
 
-  async trashSelection(): Promise<void> {
-    const ids = this.selectedIds();
-    if (ids.length === 0) {
-      return;
-    }
-
-    this.confirmDialog
-      .open({
-        title: 'Move selected media to trash?',
-        message: `Move ${ids.length} selected item${ids.length === 1 ? '' : 's'} to the trash?`,
-        confirmLabel: 'Move to trash',
-        tone: 'warn',
-      })
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((confirmed) => {
-        if (!confirmed) {
-          return;
-        }
-
-        this.galleryStore
-          .batchDelete(ids)
-          .pipe(takeUntilDestroyed(this.destroyRef))
-          .subscribe(() => {
-            this.clearSelection();
-            this.snackBar.open(
-              `Moved ${ids.length} item${ids.length === 1 ? '' : 's'} to trash.`,
-              'Close',
-              { duration: 4000 },
-            );
-          });
-      });
+  trashSelection(): Promise<void> {
+    return this.bulkActions.trashSelection();
   }
 
   requestRestoreSelection(): void {
     const ids = this.selectedIds();
-    if (ids.length === 0) {
-      return;
+    if (ids.length > 0) {
+      this.restoreSelected.emit(ids);
     }
-
-    this.restoreSelected.emit(ids);
   }
 
   reprocessSelection(): void {
-    const ids = this.selectedIds();
-    if (ids.length === 0) {
-      return;
-    }
-
-    this.confirmDialog
-      .open({
-        title: 'Reprocess tagging?',
-        message: `Queue tagging again for ${ids.length} selected item${ids.length === 1 ? '' : 's'}?`,
-        confirmLabel: 'Reprocess tagging',
-      })
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((confirmed) => {
-        if (!confirmed) {
-          return;
-        }
-
-        this.galleryStore
-          .batchQueueTaggingJobs(ids)
-          .pipe(takeUntilDestroyed(this.destroyRef))
-          .subscribe((result) => {
-            this.uploadTracker.registerRetagging(this.selectedMedia());
-            this.clearSelection();
-            this.snackBar.open(
-              `Queued tagging for ${result.queued} item${result.queued === 1 ? '' : 's'}.`,
-              'Close',
-              { duration: 4000 },
-            );
-          });
-      });
+    this.bulkActions.reprocessSelection();
   }
 
   addSelectionToAlbum(): void {
-    const ids = this.selectedIds();
-    if (ids.length === 0) {
-      return;
-    }
-
-    this.dialog
-      .open(AlbumPickerDialogComponent, {
-        data: {
-          title: 'Add to album',
-          confirmLabel: 'Add to album',
-          selectedCount: ids.length,
-        },
-        maxWidth: '560px',
-        width: '100%',
-      })
-      .afterClosed()
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((value: AlbumPickerDialogValue | undefined) => {
-        if (!value) {
-          return;
-        }
-
-        this.albumStore
-          .addMedia(value.albumId, ids)
-          .pipe(takeUntilDestroyed(this.destroyRef))
-          .subscribe((result) => {
-            this.clearSelection();
-            this.snackBar.open(
-              `Added ${result.processed} item${result.processed === 1 ? '' : 's'} to ${value.albumName}.`,
-              'Close',
-              { duration: 4000 },
-            );
-          });
-      });
+    this.bulkActions.addSelectionToAlbum();
   }
 
   editSelectionMetadata(): void {
-    const ids = this.selectedIds();
-    if (ids.length === 0) {
-      return;
-    }
-
-    this.dialog
-      .open(BulkMetadataDialogComponent, {
-        data: { selectedCount: ids.length },
-        maxWidth: '760px',
-        width: '100%',
-      })
-      .afterClosed()
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((value: BulkMetadataDialogResult | undefined) => {
-        if (!value) {
-          return;
-        }
-
-        this.galleryStore
-          .batchUpdateAnnotations({ media_ids: ids, ...value })
-          .pipe(takeUntilDestroyed(this.destroyRef))
-          .subscribe((result) => {
-            this.clearSelection();
-            this.snackBar.open(
-              `Updated metadata for ${result.processed} item${result.processed === 1 ? '' : 's'}.`,
-              'Close',
-              { duration: 4000 },
-            );
-          });
-      });
+    this.bulkActions.editSelectionMetadata();
   }
 
   downloadSelection(): void {
-    const ids = this.selectedIds();
-    if (ids.length === 0) {
-      return;
-    }
-
-    this.mediaService
-      .createDownloadUrl(ids)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (url) => {
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = 'media.zip';
-          a.rel = 'noopener';
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
-          this.snackBar.open(
-            `Downloading ${ids.length} item${ids.length === 1 ? '' : 's'} as ZIP.`,
-            'Close',
-            { duration: 4000 },
-          );
-        },
-        error: () => {
-          this.snackBar.open('Could not start the ZIP download.', 'Close', { duration: 5000 });
-        },
-      });
+    this.bulkActions.downloadSelection();
   }
 
   isDaySelected(group: JustifiedDayGroup): boolean {
@@ -598,14 +531,24 @@ export class MediaBrowserComponent {
     this.tryResolvePendingJump();
   }
 
+  onScrollRequested(progress: number): void {
+    if (!this.contentPane?.nativeElement) {
+      return;
+    }
+
+    this.scrollDocumentToLocalTop(this.progressToLocalTop(progress));
+    this.scrollTop.set(this.readLocalScrollTop());
+    this.scheduleActiveSectionSync();
+    this.ensureRenderedMonthsLoaded();
+  }
+
   @HostListener('document:keydown', ['$event'])
   onDocumentKeydown(event: KeyboardEvent): void {
     const target = event.target as HTMLElement | null;
-    const isEditable =
-      !!target &&
-      (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
-
-    if (isEditable) {
+    if (
+      target &&
+      (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+    ) {
       return;
     }
 
@@ -624,6 +567,19 @@ export class MediaBrowserComponent {
     }
   }
 
+  private centerCardWhenRendered(mediaId: string, highlight: boolean, framesLeft: number): void {
+    requestAnimationFrame(() => {
+      const target = this.findMediaCardElement(mediaId);
+      if (target) {
+        this.centerCard(target, highlight);
+        return;
+      }
+      if (framesLeft > 0) {
+        this.centerCardWhenRendered(mediaId, highlight, framesLeft - 1);
+      }
+    });
+  }
+
   private toggleSelection(id: string): void {
     this.selectedIds.update((ids) =>
       ids.includes(id) ? ids.filter((existingId) => existingId !== id) : [...ids, id],
@@ -638,16 +594,12 @@ export class MediaBrowserComponent {
   }
 
   private reconcileSelection(dayGroups = this.dayGroups()): void {
-    const visibleIds = new Set(
-      dayGroups.flatMap((group) => group.items.map((item) => item.id)),
-    );
+    const visibleIds = new Set(dayGroups.flatMap((group) => group.items.map((item) => item.id)));
     this.selectedIds.update((ids) => {
       const nextIds = ids.filter((id) => visibleIds.has(id));
-      if (nextIds.length === ids.length && nextIds.every((id, index) => id === ids[index])) {
-        return ids;
-      }
-
-      return nextIds;
+      return nextIds.length === ids.length && nextIds.every((id, index) => id === ids[index])
+        ? ids
+        : nextIds;
     });
   }
 
@@ -675,6 +627,7 @@ export class MediaBrowserComponent {
         this.anchorRestorePending = true;
         this.contentWidth.set(nextWidth);
         this.measuredMonthHeights.set({});
+        this.measuredDayHeaderWidth = null;
         this.scheduleLayoutSync();
       }, 60);
     });
@@ -729,7 +682,7 @@ export class MediaBrowserComponent {
       return;
     }
 
-    if (card && this.isInViewport(card)) {
+    if (card && isElementInViewport(card)) {
       this.focusCard(card);
       this.recordScrollAnchor();
       return;
@@ -763,102 +716,26 @@ export class MediaBrowserComponent {
   }
 
   private recordScrollAnchor(): void {
-    this.scrollAnchor = this.findScrollAnchor();
-  }
-
-  private findScrollAnchor(): ScrollAnchor | null {
-    const list = this.virtualList?.nativeElement;
-    if (!list || typeof document === 'undefined' || typeof document.elementFromPoint !== 'function') {
-      return null;
-    }
-
-    const listRect = list.getBoundingClientRect();
-    if (listRect.top >= 0 || listRect.bottom <= 0) {
-      return null;
-    }
-
-    const focused = document.activeElement?.closest<HTMLElement>('zukan-media-card') ?? null;
-    const probeX = listRect.left + Math.min(24, listRect.width / 2);
-    const candidates = [
-      focused && list.contains(focused) && this.isInViewport(focused) ? focused : null,
-      ...[8, 64, 160].map((probeY) =>
-        document.elementFromPoint(probeX, probeY)?.closest<HTMLElement>(
-          'zukan-media-card, .media-browser__day-header, .media-browser__month',
-        ) ?? null,
-      ),
-    ];
-    for (const element of candidates) {
-      if (element && list.contains(element)) {
-        const month = element.closest<HTMLElement>('.media-browser__month');
-        return {
-          element,
-          top: element.getBoundingClientRect().top,
-          month,
-          monthTop: month?.getBoundingClientRect().top ?? 0,
-          scrollY: this.readDocumentScrollTop(),
-        };
-      }
-    }
-
-    return null;
-  }
-
-  private viewportShowsList(): boolean {
-    const list = this.virtualList?.nativeElement;
-    if (!list || typeof document.elementFromPoint !== 'function') {
-      return false;
-    }
-
-    const listRect = list.getBoundingClientRect();
-    const hit = document.elementFromPoint(listRect.left + Math.min(24, listRect.width / 2), 160);
-    return !!hit && list.contains(hit);
-  }
-
-  private hasScrollAnchorShifted(): boolean {
-    const anchor = this.scrollAnchor;
-    if (!anchor) {
-      return false;
-    }
-    const scrolledSince = this.readDocumentScrollTop() - anchor.scrollY;
-    if (anchor.element.isConnected) {
-      const delta = anchor.element.getBoundingClientRect().top - (anchor.top - scrolledSince);
-      return Math.abs(delta) > 1;
-    }
-    if (anchor.month?.isConnected) {
-      const delta = anchor.month.getBoundingClientRect().top - (anchor.monthTop - scrolledSince);
-      return Math.abs(delta) > 1;
-    }
-    return false;
+    this.scrollAnchor = findScrollAnchor(this.virtualList?.nativeElement, readDocumentScrollTop());
   }
 
   private restoreScrollAnchor(): void {
-    const anchor = this.scrollAnchor;
     const pendingShift = this.pendingScrollShift;
     this.pendingScrollShift = 0;
-    const scrolledSince = anchor ? this.readDocumentScrollTop() - anchor.scrollY : 0;
-    if (anchor?.element.isConnected) {
-      const delta = anchor.element.getBoundingClientRect().top - (anchor.top - scrolledSince);
-      if (Math.abs(delta) > 1) {
-        window.scrollBy({ top: delta, behavior: 'instant' });
-      }
-    } else if (anchor?.month?.isConnected) {
-      const delta = anchor.month.getBoundingClientRect().top - (anchor.monthTop - scrolledSince);
-      if (Math.abs(delta) > 1) {
-        window.scrollBy({ top: delta, behavior: 'instant' });
-      }
-    } else if (pendingShift !== 0 && this.viewportShowsList()) {
-      window.scrollBy({ top: pendingShift, behavior: 'instant' });
+    const delta = computeScrollAnchorRestoreDelta(
+      this.scrollAnchor,
+      readDocumentScrollTop(),
+      pendingShift,
+      viewportShowsListElement(this.virtualList?.nativeElement),
+    );
+    if (delta !== null) {
+      window.scrollBy({ top: delta, behavior: 'instant' });
     }
 
     if (this.virtualList) {
       this.scrollTop.set(this.readLocalScrollTop());
     }
     this.recordScrollAnchor();
-  }
-
-  private isInViewport(element: HTMLElement): boolean {
-    const { top, bottom } = element.getBoundingClientRect();
-    return bottom > 0 && top < window.innerHeight;
   }
 
   private focusCard(card: HTMLElement): void {
@@ -871,13 +748,9 @@ export class MediaBrowserComponent {
     }
 
     const cards = document.querySelectorAll<HTMLElement>('zukan-media-card[data-media-id]');
-    for (const card of Array.from(cards)) {
-      if (card.getAttribute('data-media-id') === mediaId) {
-        return card;
-      }
-    }
-
-    return null;
+    return (
+      Array.from(cards).find((card) => card.getAttribute('data-media-id') === mediaId) ?? null
+    );
   }
 
   private watchContentScroll(): void {
@@ -892,7 +765,7 @@ export class MediaBrowserComponent {
         frameScheduled = false;
         this.scrollFrameId = null;
         this.scrollTop.set(this.readLocalScrollTop());
-        this.viewportHeight.set(this.readViewportHeight());
+        this.viewportHeight.set(readViewportHeight(this.contentPane?.nativeElement));
         this.syncActiveSection();
         this.ensureRenderedMonthsLoaded();
         clearTimeout(this.scrollAnchorTimer);
@@ -937,7 +810,14 @@ export class MediaBrowserComponent {
       return;
     }
 
-    const heights: Record<string, number> = { ...this.measuredMonthHeights() };
+    if (this.measureDayHeaderHeightOnce(sections)) {
+      this.scheduleLayoutSync();
+      return;
+    }
+
+    const previousHeights = this.measuredMonthHeights();
+    const heights: Record<string, number> = { ...previousHeights };
+    let heightsChanged = false;
     const loadedCounts = this.loadedCountsByMonth();
     const buckets = new Map(
       this.timeline().map((bucket) => [this.monthKey(bucket.year, bucket.month), bucket] as const),
@@ -955,14 +835,61 @@ export class MediaBrowserComponent {
       }
       const total = buckets.get(key)?.count ?? 0;
       const loaded = loadedCounts.get(key) ?? 0;
-      const partial = this.galleryStore.monthMap().get(key)?.hasMore && loaded > 0 && total > loaded;
-      heights[key] = partial ? measured * (total / loaded) : measured;
+      const partial =
+        this.galleryStore.monthMap().get(key)?.hasMore && loaded > 0 && total > loaded;
+      const nextHeight = partial ? measured * (total / loaded) : measured;
+      const prevHeight = previousHeights[key];
+      if (prevHeight === undefined || Math.abs(prevHeight - nextHeight) > 0.5) {
+        heights[key] = nextHeight;
+        heightsChanged = true;
+      }
     }
 
-    this.measuredMonthHeights.set(heights);
-    this.updateEstimateScale(heights, loadedCounts);
+    if (heightsChanged) {
+      this.measuredMonthHeights.set(heights);
+      this.updateEstimateScale(heights, loadedCounts);
+    }
     this.monthMetrics.set(this.renderedMonthMetrics());
     this.updateVirtualScrollBounds();
+  }
+
+  private measureDayHeaderHeightOnce(sections: ElementRef<HTMLElement>[]): boolean {
+    const currentWidth = this.contentWidth();
+    if (this.measuredDayHeaderWidth === currentWidth) {
+      return false;
+    }
+
+    for (const ref of sections) {
+      const el = ref.nativeElement;
+      if (el.querySelector('.media-browser__day--skeleton')) {
+        continue;
+      }
+      const header = el.querySelector<HTMLElement>(
+        '.media-browser__day:not(.media-browser__day--skeleton) .media-browser__day-header',
+      );
+      if (!header) {
+        continue;
+      }
+      const rectHeight = header.getBoundingClientRect().height || header.offsetHeight;
+      if (rectHeight > 0) {
+        const marginBottom =
+          typeof getComputedStyle === 'function'
+            ? Number.parseFloat(getComputedStyle(header).marginBottom || '0') || 0
+            : 0;
+        const total = rectHeight + marginBottom;
+        if (total > 0) {
+          const changed = Math.abs(total - this.measuredDayHeaderHeight()) > 0.5;
+          this.measuredDayHeaderWidth = currentWidth;
+          if (changed) {
+            this.measuredDayHeaderHeight.set(total);
+            return true;
+          }
+          return false;
+        }
+      }
+      break;
+    }
+    return false;
   }
 
   private compensateMetricShift(metrics: MonthMetric[]): void {
@@ -973,7 +900,7 @@ export class MediaBrowserComponent {
       return;
     }
 
-    const anchorBefore = this.findActiveMonthMetric(previous, scrollTop);
+    const anchorBefore = findActiveMonthMetric(previous, scrollTop);
     const anchorAfter = anchorBefore
       ? metrics.find((metric) => metric.key === anchorBefore.key)
       : undefined;
@@ -982,8 +909,9 @@ export class MediaBrowserComponent {
     }
 
     const within = scrollTop - anchorBefore.offset;
-    const proportional = anchorBefore.height > 0
-      && this.isUnloadedPosition(anchorBefore.key, within, anchorBefore.height);
+    const proportional =
+      anchorBefore.height > 0 &&
+      this.isUnloadedPosition(anchorBefore.key, within, anchorBefore.height);
     const nextTop = proportional
       ? anchorAfter.offset + within * (anchorAfter.height / anchorBefore.height)
       : anchorAfter.offset + within;
@@ -1004,7 +932,7 @@ export class MediaBrowserComponent {
 
     window.scrollBy({ top: shift, behavior: 'instant' });
     if (this.scrollAnchor) {
-      this.scrollAnchor = { ...this.scrollAnchor, scrollY: this.readDocumentScrollTop() };
+      this.scrollAnchor = { ...this.scrollAnchor, scrollY: readDocumentScrollTop() };
     }
   }
 
@@ -1030,28 +958,20 @@ export class MediaBrowserComponent {
     return counts;
   }
 
-  private updateEstimateScale(heights: Record<string, number>, loadedCounts: Map<string, number>): void {
-    const contentWidth = this.contentWidth();
-    const rowHeight = preferredRowHeight(contentWidth);
-    const gap = gridGap(contentWidth);
-    let measuredSum = 0;
-    let estimatedSum = 0;
-    for (const bucket of this.timeline()) {
-      const key = this.monthKey(bucket.year, bucket.month);
-      const height = heights[key];
-      if (height === undefined || (loadedCounts.get(key) ?? 0) < bucket.count) {
-        continue;
-      }
-      measuredSum += height;
-      estimatedSum += estimateBucketHeight(bucket, contentWidth, rowHeight, gap);
-    }
-
-    if (estimatedSum <= 0) {
-      return;
-    }
-
-    const next = clampNumber(measuredSum / estimatedSum, MIN_ESTIMATE_SCALE, MAX_ESTIMATE_SCALE);
-    if (Math.abs(next - this.estimateScale()) / this.estimateScale() > 0.02) {
+  private updateEstimateScale(
+    heights: Record<string, number>,
+    loadedCounts: Map<string, number>,
+  ): void {
+    const next = computeEstimateScale({
+      buckets: this.timeline(),
+      measuredHeights: heights,
+      loadedCounts,
+      contentWidth: this.contentWidth(),
+      currentScale: this.estimateScale(),
+      minScale: MIN_ESTIMATE_SCALE,
+      maxScale: MAX_ESTIMATE_SCALE,
+    });
+    if (next !== null) {
       this.estimateScale.set(next);
     }
   }
@@ -1090,117 +1010,31 @@ export class MediaBrowserComponent {
 
     const scrollTop = this.readLocalScrollTop();
     this.scrollTop.set(scrollTop);
-    const activeMetric = this.findActiveMonthMetric(metrics, scrollTop);
+    const activeMetric = findActiveMonthMetric(metrics, scrollTop);
 
     this.activeTimelineProgress.set(this.localTopToProgress(scrollTop) * 100);
     this.activeYear.set(activeMetric?.year ?? null);
     this.activeMonthKey.set(activeMetric?.key ?? null);
   }
 
-  private buildTimelineEntries(): GalleryTimelineYear[] {
-    const buckets = this.timeline();
-    if (buckets.length === 0) {
-      return [];
-    }
-
-    const renderedMonthKeys = new Set(
-      this.virtualMonthGroups()
-        .filter((mg) => mg.days.some((d) => !d.isSkeleton))
-        .map((mg) => this.monthKey(mg.year, mg.month)),
-    );
-    const totalCount = buckets.reduce((sum, bucket) => sum + Math.max(bucket.count, 0), 0);
-    const years: GalleryTimelineYear[] = [];
-    const yearMap = new Map<number, GalleryTimelineYear>();
-    let cumulativeCount = 0;
-
-    for (const bucket of buckets) {
-      let entry = yearMap.get(bucket.year);
-      if (!entry) {
-        entry = { year: bucket.year, count: 0, months: [] };
-        yearMap.set(bucket.year, entry);
-        years.push(entry);
-      }
-
-      entry.count += bucket.count;
-      entry.months.push({
-        year: bucket.year,
-        month: bucket.month,
-        count: bucket.count,
-        position: totalCount > 0 ? (cumulativeCount / totalCount) * 100 : 0,
-        rendered: renderedMonthKeys.has(this.monthKey(bucket.year, bucket.month)),
-        anchorId: this.monthSectionId(bucket.year, bucket.month),
-      });
-      cumulativeCount += Math.max(bucket.count, 0);
-    }
-
-    return years;
-  }
-
   private progressToLocalTop(progress: number): number {
-    const metrics = this.virtualMonthMetrics();
-    const buckets = this.timeline();
-    const totalHeight = this.totalVirtualHeight();
-    const maxScrollTop = this.maxScrollTop();
-    const totalCount = buckets.reduce((sum, bucket) => sum + Math.max(bucket.count, 0), 0);
-    const clamped = clampNumber(progress, 0, 1);
-    if (metrics.length !== buckets.length || totalCount <= 0 || totalHeight <= 0) {
-      return clamped * maxScrollTop;
-    }
-
-    if (clamped >= 1) {
-      return maxScrollTop;
-    }
-
-    const targetCount = clamped * totalCount;
-    let cumulative = 0;
-    let y = totalHeight;
-    for (let index = 0; index < metrics.length; index += 1) {
-      const count = Math.max(buckets[index]!.count, 0);
-      if (targetCount <= cumulative + count || index === metrics.length - 1) {
-        const fraction = count > 0 ? clampNumber((targetCount - cumulative) / count, 0, 1) : 0;
-        y = metrics[index]!.offset + fraction * metrics[index]!.height;
-        break;
-      }
-      cumulative += count;
-    }
-
-    return Math.min(y, maxScrollTop);
+    return progressToLocalTop(
+      progress,
+      this.virtualMonthMetrics(),
+      this.timeline(),
+      this.totalVirtualHeight(),
+      this.maxScrollTop(),
+    );
   }
 
   private localTopToProgress(localTop: number): number {
-    const metrics = this.virtualMonthMetrics();
-    const buckets = this.timeline();
-    const totalHeight = this.totalVirtualHeight();
-    const maxScrollTop = this.maxScrollTop();
-    const totalCount = buckets.reduce((sum, bucket) => sum + Math.max(bucket.count, 0), 0);
-    if (maxScrollTop <= 0) {
-      return 0;
-    }
-    if (metrics.length !== buckets.length || totalCount <= 0 || totalHeight <= 0) {
-      return clampNumber(localTop / maxScrollTop, 0, 1);
-    }
-
-    if (localTop >= maxScrollTop - 1) {
-      return 1;
-    }
-
-    const y = Math.max(localTop, 0);
-    const metric = this.findActiveMonthMetric(metrics, y - 1);
-    if (!metric) {
-      return 0;
-    }
-
-    let cumulative = 0;
-    for (let index = 0; index < metrics.length; index += 1) {
-      const count = Math.max(buckets[index]!.count, 0);
-      if (metrics[index]!.key === metric.key) {
-        const fraction = metric.height > 0 ? clampNumber((y - metric.offset) / metric.height, 0, 1) : 0;
-        return clampNumber((cumulative + fraction * count) / totalCount, 0, 1);
-      }
-      cumulative += count;
-    }
-
-    return 1;
+    return localTopToProgress(
+      localTop,
+      this.virtualMonthMetrics(),
+      this.timeline(),
+      this.totalVirtualHeight(),
+      this.maxScrollTop(),
+    );
   }
 
   private tryResolvePendingJump(): void {
@@ -1209,26 +1043,28 @@ export class MediaBrowserComponent {
       return;
     }
 
-    const months = this.flattenTimelineMonths();
+    const months = this.timelineEntries().flatMap((entry) => entry.months);
     const target = months.find((m) => this.monthKey(m.year, m.month) === targetKey);
-
     if (!target) {
       this.pendingJumpTargetKey = null;
       return;
     }
 
-    this.galleryStore.ensureMonthWindow(targetKey)
+    this.galleryStore
+      .ensureMonthWindow(targetKey)
       .pipe(takeUntilDestroyed(this.destroyRef), catchError(() => EMPTY))
       .subscribe(() => this.scheduleLayoutSync());
 
-    const targetElement = typeof document !== 'undefined'
-      ? document.getElementById(target.anchorId)
-      : null;
-    const targetHasLoadedDays = this.dayGroups().some((group) => group.date.slice(0, 7) === targetKey);
-    const targetReady = targetElement
-      && targetHasLoadedDays
-      && !targetElement.querySelector('.media-browser__day--skeleton');
-    if (targetReady) {
+    const targetElement =
+      typeof document !== 'undefined' ? document.getElementById(target.anchorId) : null;
+    const targetHasLoadedDays = this.dayGroups().some(
+      (group) => group.date.slice(0, 7) === targetKey,
+    );
+    if (
+      targetElement &&
+      targetHasLoadedDays &&
+      !targetElement.querySelector('.media-browser__day--skeleton')
+    ) {
       this.scrollElementIntoDocumentView(targetElement);
       this.schedulePendingJumpFinalize(targetKey, target.anchorId);
       return;
@@ -1339,212 +1175,7 @@ export class MediaBrowserComponent {
   }
 
   private measureOffsetWithinContent(target: HTMLElement, content: HTMLElement): number {
-    const contentRect = content.getBoundingClientRect();
-    const targetRect = target.getBoundingClientRect();
-    return targetRect.top - contentRect.top;
-  }
-
-  private flattenTimelineMonths() {
-    return this.timelineEntries().flatMap((entry) => entry.months);
-  }
-
-  private buildVirtualMonthGroups(): JustifiedMonthGroup[] {
-    if (this.timeline().length === 0) {
-      return this.justifiedMonthGroups();
-    }
-
-    const metricsByKey = new Map(this.renderedMonthMetrics().map((metric) => [metric.key, metric] as const));
-    const rendered = new Set(metricsByKey.keys());
-    const loadedGroups = new Map(
-      this.justifiedMonthGroups().map((group) => [this.monthKey(group.year, group.month), group] as const),
-    );
-    const contentWidth = this.contentWidth();
-    const rowHeight = preferredRowHeight(contentWidth);
-    const gap = gridGap(contentWidth);
-    const result: JustifiedMonthGroup[] = [];
-
-    for (const bucket of this.timeline()) {
-      const key = this.monthKey(bucket.year, bucket.month);
-      if (!rendered.has(key)) {
-        continue;
-      }
-
-      const loaded = loadedGroups.get(key);
-      if (loaded && loaded.days.some((day) => !day.isSkeleton)) {
-        const loadedCount = loaded.days.reduce((sum, day) => sum + day.itemCount, 0);
-        const remaining = bucket.count - loadedCount;
-        if (this.galleryStore.monthMap().get(key)?.hasMore && remaining > 0) {
-          const metric = metricsByKey.get(key);
-          result.push({
-            ...loaded,
-            days: [
-              ...loaded.days,
-              {
-                ...buildSkeletonDayGroup(
-                  { ...bucket, count: remaining },
-                  contentWidth,
-                  rowHeight,
-                  gap,
-                  key,
-                  this.formatMonthLabel(bucket.year, bucket.month),
-                  metric?.height ?? null,
-                ),
-                date: `${key}-more`,
-                label: 'Loading more…',
-              },
-            ],
-            skeletonHeight: metric?.height ?? null,
-          });
-          continue;
-        }
-        result.push(loaded);
-        continue;
-      }
-
-      const skeletonHeight = metricsByKey.get(key)?.height ?? null;
-      const monthLabel = this.formatMonthLabel(bucket.year, bucket.month);
-      result.push({
-        year: bucket.year,
-        month: bucket.month,
-        label: monthLabel,
-        days: [buildSkeletonDayGroup(bucket, contentWidth, rowHeight, gap, key, monthLabel, skeletonHeight)],
-        skeletonHeight,
-      });
-    }
-
-    return result;
-  }
-
-  private buildVirtualMonthMetrics(): MonthMetric[] {
-    const buckets = this.timeline();
-    const measured = this.measuredMonthHeights();
-    const contentWidth = this.contentWidth();
-    const rowHeight = preferredRowHeight(contentWidth);
-    const gap = gridGap(contentWidth);
-
-    if (buckets.length === 0) {
-      const groups = this.justifiedMonthGroups();
-      let offset = 0;
-      return groups.map((group) => {
-        const key = this.monthKey(group.year, group.month);
-        const height = measured[key] ?? estimateMonthGroupHeight(group, contentWidth);
-        const metric = { key, year: group.year, month: group.month, offset, height };
-        offset += height;
-        return metric;
-      });
-    }
-
-    const groups = new Map(
-      this.justifiedMonthGroups()
-        .filter((group) => group.days.some((day) => !day.isSkeleton))
-        .map((group) => [this.monthKey(group.year, group.month), group] as const),
-    );
-    const loadedCounts = this.loadedCountsByMonth();
-    const scale = this.estimateScale();
-    let offset = 0;
-    return buckets.map((bucket) => {
-      const key = this.monthKey(bucket.year, bucket.month);
-      const group = groups.get(key);
-      const loaded = loadedCounts.get(key) ?? 0;
-      const groupHeight = group && loaded > 0
-        ? estimateMonthGroupHeight(group, contentWidth) * Math.max(bucket.count / loaded, 1)
-        : null;
-      const height = measured[key]
-        ?? groupHeight
-        ?? estimateBucketHeight(bucket, contentWidth, rowHeight, gap) * scale;
-      const metric = { key, year: bucket.year, month: bucket.month, offset, height };
-      offset += height;
-      return metric;
-    });
-  }
-
-  private buildRenderedMonthMetrics(): MonthMetric[] {
-    const metrics = this.virtualMonthMetrics();
-    if (metrics.length === 0) {
-      return [];
-    }
-
-    const last = metrics[metrics.length - 1]!;
-    const maxTop = Math.max(last.offset + last.height - this.viewportHeight(), 0);
-    const top = Math.min(this.scrollTop(), maxTop);
-    const from = Math.max(top - VIRTUAL_OVERSCAN_PX, 0);
-    const to = top + this.viewportHeight() + VIRTUAL_OVERSCAN_PX;
-    return metrics.filter((metric) => metric.offset + metric.height >= from && metric.offset <= to);
-  }
-
-  private buildJustifiedMonthGroups(): JustifiedMonthGroup[] {
-    const contentWidth = this.contentWidth();
-    const rowHeight = preferredRowHeight(contentWidth);
-    const gap = gridGap(contentWidth);
-
-    const realGroupsByMonth = new Map<string, DayGroup[]>();
-    for (const group of this.dayGroups()) {
-      const key = group.date.slice(0, 7);
-      if (!realGroupsByMonth.has(key)) {
-        realGroupsByMonth.set(key, []);
-      }
-      realGroupsByMonth.get(key)!.push(group);
-    }
-
-    if (this.timeline().length === 0 && this.dayGroups().length > 0) {
-      const monthMap = new Map<string, JustifiedMonthGroup>();
-      const result: JustifiedMonthGroup[] = [];
-      for (const group of this.dayGroups()) {
-        const key = group.date.slice(0, 7);
-        const parts = key.split('-').map(Number);
-        const year = parts[0]!;
-        const month = parts[1]!;
-        if (!monthMap.has(key)) {
-          const mg: JustifiedMonthGroup = {
-            year,
-            month,
-            label: this.formatMonthLabel(year, month),
-            days: [],
-          };
-          monthMap.set(key, mg);
-          result.push(mg);
-        }
-        monthMap.get(key)!.days.push({
-          date: group.date,
-          label: group.label,
-          itemCount: group.items.length,
-          rows: justifyRows(group.items, contentWidth, rowHeight, gap),
-          isSkeleton: false,
-        });
-      }
-      return result;
-    }
-
-    const result: JustifiedMonthGroup[] = [];
-    for (const bucket of this.timeline()) {
-      const key = this.monthKey(bucket.year, bucket.month);
-      const monthLabel = this.formatMonthLabel(bucket.year, bucket.month);
-      const monthGroup: JustifiedMonthGroup = {
-        year: bucket.year,
-        month: bucket.month,
-        label: monthLabel,
-        days: [],
-      };
-
-      if (realGroupsByMonth.has(key)) {
-        for (const group of realGroupsByMonth.get(key)!) {
-          monthGroup.days.push({
-            date: group.date,
-            label: group.label,
-            itemCount: group.items.length,
-            rows: justifyRows(group.items, contentWidth, rowHeight, gap),
-            isSkeleton: false,
-          });
-        }
-      } else if (this.loading() || this.galleryStore.hasMore()) {
-        monthGroup.days.push(buildSkeletonDayGroup(bucket, contentWidth, rowHeight, gap, key, monthLabel));
-      }
-
-      if (monthGroup.days.length > 0) {
-        result.push(monthGroup);
-      }
-    }
-    return result;
+    return measureElementOffsetWithinContent(target, content);
   }
 
   private formatMonthLabel(year: number, month: number): string {
@@ -1555,22 +1186,9 @@ export class MediaBrowserComponent {
 
   private syncContentWidth(): void {
     const content = this.contentPane?.nativeElement;
-    if (!content) {
-      return;
+    if (content) {
+      this.contentWidth.set(this.measureContentWidth(content));
     }
-
-    this.contentWidth.set(this.measureContentWidth(content));
-  }
-
-  onScrollRequested(progress: number): void {
-    if (!this.contentPane?.nativeElement) {
-      return;
-    }
-
-    this.scrollDocumentToLocalTop(this.progressToLocalTop(progress));
-    this.scrollTop.set(this.readLocalScrollTop());
-    this.scheduleActiveSectionSync();
-    this.ensureRenderedMonthsLoaded();
   }
 
   private updateVirtualScrollBounds(): void {
@@ -1578,7 +1196,7 @@ export class MediaBrowserComponent {
       return;
     }
 
-    const viewportHeight = this.readViewportHeight();
+    const viewportHeight = readViewportHeight(this.contentPane.nativeElement);
     this.viewportHeight.set(viewportHeight);
     this.scrollTop.set(this.readLocalScrollTop());
     const nextMaxScrollTop = Math.max(this.totalVirtualHeight() - viewportHeight, 0);
@@ -1600,7 +1218,8 @@ export class MediaBrowserComponent {
       }
       const monthState = this.galleryStore.monthMap().get(metric.key);
       const total = Math.max(monthState?.estimatedCount ?? 0, monthState?.items.length ?? 0, 1);
-      const loadedBottom = metric.offset + metric.height * ((monthState?.items.length ?? 0) / total);
+      const loadedBottom =
+        metric.offset + metric.height * ((monthState?.items.length ?? 0) / total);
       const shouldLoadMore = Boolean(
         monthState?.loaded &&
           monthState.hasMore &&
@@ -1616,13 +1235,12 @@ export class MediaBrowserComponent {
         ? this.galleryStore.loadMoreForMonth(metric.key)
         : this.galleryStore.ensureMonthWindow(metric.key);
 
-      request.pipe(takeUntilDestroyed(this.destroyRef), catchError(() => EMPTY))
-        .subscribe((page) => {
-          if (page) {
-            this.anchorRestorePending = true;
-          }
-          this.scheduleLayoutSync();
-        });
+      request.pipe(takeUntilDestroyed(this.destroyRef), catchError(() => EMPTY)).subscribe((page) => {
+        if (page) {
+          this.anchorRestorePending = true;
+        }
+        this.scheduleLayoutSync();
+      });
     }
   }
 
@@ -1632,30 +1250,7 @@ export class MediaBrowserComponent {
       content.offsetWidth,
       Math.floor(content.getBoundingClientRect().width),
     );
-
     return Math.max(measured, 320);
-  }
-
-  private readViewportHeight(): number {
-    if (typeof window === 'undefined') {
-      return this.contentPane?.nativeElement.clientHeight || 900;
-    }
-
-    return window.innerHeight || document.documentElement.clientHeight || 900;
-  }
-
-  private readDocumentScrollTop(): number {
-    if (typeof window === 'undefined' || typeof document === 'undefined') {
-      return 0;
-    }
-
-    return (
-      window.scrollY ||
-      document.scrollingElement?.scrollTop ||
-      document.documentElement.scrollTop ||
-      document.body.scrollTop ||
-      0
-    );
   }
 
   private browserDocumentTop(): number {
@@ -1663,8 +1258,7 @@ export class MediaBrowserComponent {
     if (!origin || typeof document === 'undefined') {
       return 0;
     }
-
-    return origin.getBoundingClientRect().top + this.readDocumentScrollTop();
+    return origin.getBoundingClientRect().top + readDocumentScrollTop();
   }
 
   private scrollOrigin(): HTMLElement | null {
@@ -1672,62 +1266,15 @@ export class MediaBrowserComponent {
   }
 
   private readLocalScrollTop(): number {
-    return Math.max(this.readDocumentScrollTop() - this.browserDocumentTop(), 0);
+    return Math.max(readDocumentScrollTop() - this.browserDocumentTop(), 0);
   }
 
   private scrollDocumentToLocalTop(localTop: number): void {
     if (typeof window === 'undefined') {
       return;
     }
-
     const top = this.browserDocumentTop() + Math.max(localTop, 0);
     window.scrollTo({ top, behavior: 'auto' });
     this.recordScrollAnchor();
-  }
-
-  private areMonthMetricsEqual(current: MonthMetric[], next: MonthMetric[]): boolean {
-    if (current.length !== next.length) {
-      return false;
-    }
-
-    return current.every((metric, index) => {
-      const candidate = next[index];
-      return (
-        candidate != null &&
-        metric.key === candidate.key &&
-        metric.year === candidate.year &&
-        metric.month === candidate.month &&
-        metric.offset === candidate.offset &&
-        metric.height === candidate.height
-      );
-    });
-  }
-
-  private findActiveMonthMetric(metrics: MonthMetric[], scrollTop: number): MonthMetric | null {
-    let low = 0;
-    let high = metrics.length - 1;
-    let active = metrics[0] ?? null;
-    const target = scrollTop + 1;
-
-    while (low <= high) {
-      const mid = Math.floor((low + high) / 2);
-      const metric = metrics[mid]!;
-      if (metric.offset <= target) {
-        active = metric;
-        low = mid + 1;
-      } else {
-        high = mid - 1;
-      }
-    }
-
-    return active;
-  }
-
-  private parseMonthKey(key: string): { year: number; month: number } {
-    const [year, month] = key.split('-').map(Number);
-    return {
-      year: year || 0,
-      month: month || 0,
-    };
   }
 }

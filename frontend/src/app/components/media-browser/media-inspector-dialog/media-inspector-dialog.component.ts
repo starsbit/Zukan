@@ -27,18 +27,14 @@ import { MatInputModule } from '@angular/material/input';
 import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { MatSelectModule } from '@angular/material/select';
 import { MatSnackBar, MatSnackBarModule } from '@angular/material/snack-bar';
-import { debounceTime, distinctUntilChanged, of, switchMap } from 'rxjs';
+import { debounceTime, distinctUntilChanged, Observable, of, switchMap } from 'rxjs';
 import {
   MediaDetail,
   MediaRead,
   MediaType,
-  ProcessingStatus,
   RelatedMediaRead,
 } from '../../../models/media';
-import {
-  ImportBatchRecommendationSuggestionRead,
-  LibraryClassificationFeedbackCreate,
-} from '../../../models/processing';
+import { ImportBatchRecommendationSuggestionRead } from '../../../models/processing';
 import { MediaEntityType } from '../../../models/relations';
 import { CharacterSuggestion, SeriesSuggestion, TagRead } from '../../../models/tags';
 import { GalleryStore } from '../../../services/gallery.store';
@@ -50,66 +46,39 @@ import {
   MetadataFilterSelection,
 } from '../../shared/metadata-filter-chip/metadata-filter-chip.component';
 import {
-  formatConfidence,
   formatDateTime,
-  formatDimensions,
-  formatDuration,
-  formatFileSize,
   formatMetadataName,
   formatMediaType,
-  formatProcessingStatus,
-  humanizeBackendLabel,
 } from '../../../utils/media-display.utils';
+import { buildCharacterFeedbackPayloads } from '../../../utils/classification-feedback.utils';
 import { commaSeparatedPasteValues } from '../../../utils/comma-separated-paste.utils';
 import { populateMediaDragData } from '../../../utils/media-drag.utils';
+import { GesturePoint, MediaInspectorChromeController } from './media-inspector-chrome';
+import {
+  MediaZoomPanController,
+  isEditableTarget,
+  isInteractiveTarget,
+  isMediaTarget,
+} from './media-inspector-gestures';
+import {
+  CLASSIFICATION_OVERRIDE_OPTIONS,
+  InspectorField,
+  MetadataDraft,
+  buildEntityDisplayItems,
+  buildExternalRefItems,
+  buildInspectorMetadataFields,
+  buildInspectorUploadFields,
+  buildMediaUpdatePayload,
+  buildMetadataDraftFromMedia,
+  createEmptyMetadataDraft,
+  normalizeChipValue,
+  resolveRelatedPreviewUrls,
+} from './media-inspector-metadata.utils';
 
 export interface MediaInspectorDialogData {
   items: MediaRead[];
   activeMediaId: string;
 }
-
-interface InspectorField {
-  label: string;
-  value: string;
-}
-
-interface MetadataDraft {
-  tags: string[];
-  characterNames: string[];
-  seriesNames: string[];
-  ocrTextOverride: string;
-  nsfwOverride: boolean | null;
-  sensitiveOverride: boolean | null;
-}
-
-interface PointerTracker {
-  clientX: number;
-  clientY: number;
-  pointerType: string;
-}
-
-interface GesturePoint {
-  x: number;
-  y: number;
-}
-
-interface FavoriteFeedback {
-  favorited: boolean;
-  id: number;
-  x: number;
-  y: number;
-}
-
-type GestureMode = 'idle' | 'swipe' | 'pan' | 'pinch';
-
-const CLASSIFICATION_OVERRIDE_OPTIONS: ReadonlyArray<{
-  label: string;
-  value: boolean | null;
-}> = [
-  { label: 'Automatic', value: null },
-  { label: 'Yes', value: true },
-  { label: 'No', value: false },
-];
 
 @Component({
   selector: 'zukan-media-inspector-dialog',
@@ -136,9 +105,6 @@ const CLASSIFICATION_OVERRIDE_OPTIONS: ReadonlyArray<{
 })
 export class MediaInspectorDialogComponent {
   private static readonly MOBILE_QUERY = '(max-width: 820px)';
-  private static readonly CHROME_HIDE_DELAY_MS = 2600;
-  private static readonly DOUBLE_TAP_DELAY_MS = 280;
-  private static readonly FAVORITE_FEEDBACK_MS = 720;
 
   private readonly destroyRef = inject(DestroyRef);
   private readonly breakpointObserver = inject(BreakpointObserver);
@@ -154,6 +120,7 @@ export class MediaInspectorDialogComponent {
   private readonly tagsClient = inject(TagsClientService);
   private readonly userStore = inject(UserStore);
   private readonly zoomStage = viewChild<ElementRef<HTMLElement>>('zoomStage');
+
   readonly activeMediaId = input<string | null>(null);
   readonly pageScrollEnabled = input(false);
   readonly prefetchedDetail = input<MediaDetail | null>(null);
@@ -177,14 +144,8 @@ export class MediaInspectorDialogComponent {
   readonly saving = signal(false);
   readonly favoritePending = signal(false);
   readonly avatarPending = signal(false);
-  readonly favoriteFeedback = signal<FavoriteFeedback | null>(null);
   readonly isMobile = signal(false);
-  readonly chromeVisible = signal(true);
   readonly mobileDetailsOpen = signal(false);
-  readonly zoom = signal(1);
-  readonly panX = signal(0);
-  readonly panY = signal(0);
-  readonly dragging = signal(false);
   readonly tagSuggestions = signal<TagRead[]>([]);
   readonly characterSuggestions = signal<CharacterSuggestion[]>([]);
   readonly seriesSuggestions = signal<SeriesSuggestion[]>([]);
@@ -192,18 +153,33 @@ export class MediaInspectorDialogComponent {
   readonly fallbackSeriesSuggestions = signal<ImportBatchRecommendationSuggestionRead[]>([]);
   readonly relatedPreviewUrls = signal<Record<string, string>>({});
   readonly relatedPreviewFailed = signal<Record<string, boolean>>({});
-  readonly draft = signal<MetadataDraft>({
-    tags: [],
-    characterNames: [],
-    seriesNames: [],
-    ocrTextOverride: '',
-    nsfwOverride: null,
-    sensitiveOverride: null,
-  });
+  readonly draft = signal<MetadataDraft>(createEmptyMetadataDraft());
 
   readonly tagInputControl = new FormControl('', { nonNullable: true });
   readonly characterInputControl = new FormControl('', { nonNullable: true });
   readonly seriesInputControl = new FormControl('', { nonNullable: true });
+
+  readonly chrome = new MediaInspectorChromeController();
+  readonly chromeVisible = this.chrome.chromeVisible;
+  readonly favoriteFeedback = this.chrome.favoriteFeedback;
+
+  readonly gestures: MediaZoomPanController = new MediaZoomPanController({
+    getStage: () => this.zoomStage()?.nativeElement ?? null,
+    isImage: () => this.isImage(),
+    isMobile: () => this.isMobile(),
+    isLoading: () => this.loading(),
+    hasMediaUrl: () => !!this.mediaUrl(),
+    isMediaDraggable: (): boolean => this.mediaDraggable(),
+    revealChrome: () => this.chrome.revealChrome(),
+    onSwipePrev: () => this.previous(),
+    onSwipeNext: () => this.next(),
+    onSheetSwipeChange: (open) => this.mobileDetailsOpen.set(open),
+  });
+  readonly zoom = this.gestures.zoom;
+  readonly panX = this.gestures.panX;
+  readonly panY = this.gestures.panY;
+  readonly dragging = this.gestures.dragging;
+  readonly imageTransform = this.gestures.imageTransform;
 
   readonly activeItem = computed(() => this.items()[this.activeIndex()] ?? this.items()[0] ?? null);
   readonly classificationOverrideOptions = CLASSIFICATION_OVERRIDE_OPTIONS;
@@ -215,7 +191,7 @@ export class MediaInspectorDialogComponent {
   readonly hasNext = computed(() => this.activeIndex() < this.items().length - 1);
   readonly loading = computed(() => this.loadingDetail() || this.loadingFile());
   readonly mediaLoadError = computed(() => this.fileError() || '');
-  readonly mediaDraggable = computed(
+  readonly mediaDraggable = computed<boolean>(
     () => this.isImage() && !this.isMobile() && this.zoom() <= 1 && !!this.mediaUrl(),
   );
   readonly detailsVisible = computed(() => !this.isMobile() || this.mobileDetailsOpen());
@@ -224,47 +200,19 @@ export class MediaInspectorDialogComponent {
   );
   readonly isFavorited = computed(() => this.media().is_favorited);
   readonly isAvatar = computed(() => this.userStore.avatarMediaId() === this.media().id);
-  readonly imageTransform = computed(
-    () => `translate(${this.panX()}px, ${this.panY()}px) scale(${this.zoom()})`,
+  readonly metadataFields = computed<InspectorField[]>(() =>
+    buildInspectorMetadataFields(this.media()),
   );
-  readonly metadataFields = computed<InspectorField[]>(() => {
-    const media = this.media();
-    return [
-      { label: 'Filename', value: media.filename },
-      { label: 'Original filename', value: media.original_filename ?? '' },
-      { label: 'Media type', value: formatMediaType(media.media_type) },
-      { label: 'MIME type', value: media.metadata.mime_type ?? '' },
-      { label: 'Dimensions', value: formatDimensions(media.metadata.width, media.metadata.height) },
-      { label: 'File size', value: formatFileSize(media.metadata.file_size) },
-      { label: 'Duration', value: formatDuration(media.metadata.duration_seconds) },
-      {
-        label: 'Frame count',
-        value: media.metadata.frame_count == null ? '' : `${media.metadata.frame_count}`,
-      },
-      { label: 'Captured at', value: formatDateTime(media.metadata.captured_at) },
-      { label: 'Added at', value: formatDateTime(media.uploaded_at) },
-      { label: 'NSFW', value: media.is_nsfw ? 'Yes' : 'No' },
-      { label: 'Sensitive', value: media.is_sensitive ? 'Yes' : 'No' },
-      { label: 'Tagging status', value: formatProcessingStatus(media.tagging_status) },
-      { label: 'Thumbnail status', value: formatProcessingStatus(media.thumbnail_status) },
-      { label: 'Poster status', value: formatProcessingStatus(media.poster_status) },
-    ].filter((field) => field.value);
-  });
-  readonly uploadFields = computed<InspectorField[]>(() => {
-    const media = this.media();
-    return [{ label: 'Uploaded at', value: formatDateTime(media.uploaded_at) }].filter(
-      (field) => field.value,
-    );
-  });
-  readonly characters = computed(() => this.entityDisplayItems(MediaEntityType.CHARACTER));
-  readonly series = computed(() => this.entityDisplayItems(MediaEntityType.SERIES));
-  readonly externalRefs = computed(() =>
-    (this.detail()?.external_refs ?? []).map((ref) => ({
-      label: humanizeBackendLabel(ref.provider),
-      value: ref.external_id ?? ref.url ?? '',
-      url: ref.url,
-    })),
+  readonly uploadFields = computed<InspectorField[]>(() =>
+    buildInspectorUploadFields(this.media()),
   );
+  readonly characters = computed(() =>
+    buildEntityDisplayItems(this.detail(), MediaEntityType.CHARACTER),
+  );
+  readonly series = computed(() =>
+    buildEntityDisplayItems(this.detail(), MediaEntityType.SERIES),
+  );
+  readonly externalRefs = computed(() => buildExternalRefItems(this.detail()));
   readonly tags = computed(() => this.media().tags);
   readonly detectedText = computed(() => {
     const media = this.media();
@@ -282,26 +230,6 @@ export class MediaInspectorDialogComponent {
   private classificationSuggestionsRequestId = 0;
   private classificationSuggestionsMediaId: string | null = null;
   private loadingClassificationSuggestionsMediaId: string | null = null;
-  private pointerStartX = 0;
-  private pointerStartY = 0;
-  private panStartX = 0;
-  private panStartY = 0;
-  private suppressMediaClick = false;
-  private gestureMode: GestureMode = 'idle';
-  private activePointers = new Map<number, PointerTracker>();
-  private swipePointerId: number | null = null;
-  private panPointerId: number | null = null;
-  private pinchDistance = 0;
-  private pinchMidpoint: GesturePoint | null = null;
-  private detailsPointerId: number | null = null;
-  private detailsStartX = 0;
-  private detailsStartY = 0;
-  private lastSheetSwipeAt = 0;
-  private chromeHideTimer: ReturnType<typeof setTimeout> | null = null;
-  private pendingMediaTapTimer: ReturnType<typeof setTimeout> | null = null;
-  private lastMediaTapAt = 0;
-  private favoriteFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
-  private favoriteFeedbackId = 0;
   private loadedMediaId: string | null = null;
 
   constructor() {
@@ -322,65 +250,34 @@ export class MediaInspectorDialogComponent {
         }
       });
 
-    this.tagInputControl.valueChanges
-      .pipe(
-        debounceTime(150),
-        distinctUntilChanged(),
-        switchMap((value) => {
-          const query = value.trim();
-          if (!query) {
-            return of({ items: [] as TagRead[] });
-          }
-          return this.tagsClient.list({ q: query, page_size: 8 });
-        }),
-        takeUntilDestroyed(this.destroyRef),
-      )
-      .subscribe((response) => {
+    this.connectAutocomplete(
+      this.tagInputControl,
+      (query) => this.tagsClient.list({ q: query, page_size: 8 }).pipe(switchMap((r) => of(r.items))),
+      (items) => {
         const selected = new Set(this.draft().tags);
-        this.tagSuggestions.set(response.items.filter((tag) => !selected.has(tag.name)));
-      });
-
-    this.characterInputControl.valueChanges
-      .pipe(
-        debounceTime(150),
-        distinctUntilChanged(),
-        switchMap((value) => {
-          const query = value.trim();
-          if (!query) {
-            return of([]);
-          }
-          return this.mediaService.getCharacterSuggestions(query, 8);
-        }),
-        takeUntilDestroyed(this.destroyRef),
-      )
-      .subscribe((suggestions) => {
+        this.tagSuggestions.set(items.filter((tag) => !selected.has(tag.name)));
+      },
+    );
+    this.connectAutocomplete(
+      this.characterInputControl,
+      (query) => this.mediaService.getCharacterSuggestions(query, 8),
+      (items) => {
         const selected = new Set(this.draft().characterNames);
-        this.characterSuggestions.set(suggestions.filter((item) => !selected.has(item.name)));
-      });
-
-    this.seriesInputControl.valueChanges
-      .pipe(
-        debounceTime(150),
-        distinctUntilChanged(),
-        switchMap((value) => {
-          const query = value.trim();
-          if (!query) {
-            return of([]);
-          }
-          return this.mediaService.getSeriesSuggestions(query, 8);
-        }),
-        takeUntilDestroyed(this.destroyRef),
-      )
-      .subscribe((suggestions) => {
+        this.characterSuggestions.set(items.filter((item) => !selected.has(item.name)));
+      },
+    );
+    this.connectAutocomplete(
+      this.seriesInputControl,
+      (query) => this.mediaService.getSeriesSuggestions(query, 8),
+      (items) => {
         const selected = new Set(this.draft().seriesNames);
-        this.seriesSuggestions.set(suggestions.filter((item) => !selected.has(item.name)));
-      });
+        this.seriesSuggestions.set(items.filter((item) => !selected.has(item.name)));
+      },
+    );
   }
 
   ngOnDestroy(): void {
-    this.clearChromeHideTimer();
-    this.clearPendingMediaTap();
-    this.clearFavoriteFeedback();
+    this.chrome.destroy();
   }
 
   close(): void {
@@ -389,17 +286,15 @@ export class MediaInspectorDialogComponent {
   }
 
   previous(): void {
-    if (!this.hasPrevious()) {
-      return;
+    if (this.hasPrevious()) {
+      this.navigateTo(this.activeIndex() - 1);
     }
-    this.navigateTo(this.activeIndex() - 1);
   }
 
   next(): void {
-    if (!this.hasNext()) {
-      return;
+    if (this.hasNext()) {
+      this.navigateTo(this.activeIndex() + 1);
     }
-    this.navigateTo(this.activeIndex() + 1);
   }
 
   beginEdit(): void {
@@ -421,59 +316,61 @@ export class MediaInspectorDialogComponent {
     if (!this.isMobile()) {
       return;
     }
-    this.revealChrome();
+    this.chrome.revealChrome();
     this.mobileDetailsOpen.update((open) => !open);
   }
 
   onSheetToggleClick(event?: Event): void {
-    if (Date.now() - this.lastSheetSwipeAt < 400) {
+    if (this.gestures.shouldIgnoreSheetToggleClick()) {
       event?.preventDefault();
       return;
     }
-
     this.toggleMobileDetails();
   }
 
   onViewerPointerDown(event: PointerEvent): void {
-    if (this.isInteractiveTarget(event.target)) {
-      this.revealChrome();
+    if (isInteractiveTarget(event.target)) {
+      this.chrome.revealChrome();
     }
   }
 
   onViewerPointerMove(event: PointerEvent): void {
-    if (event.pointerType === 'mouse' || this.activePointers.has(event.pointerId)) {
-      this.revealChrome();
+    if (event.pointerType === 'mouse' || this.gestures.hasActivePointer(event.pointerId)) {
+      this.chrome.revealChrome();
     }
   }
 
   onViewerSurfaceClick(event: Event): void {
-    if (this.isInteractiveTarget(event.target)) {
-      this.revealChrome();
+    if (isInteractiveTarget(event.target)) {
+      this.chrome.revealChrome();
       return;
     }
 
-    if (this.isMobile() && this.isImage() && this.isMediaTarget(event.target)) {
-      this.handleMobileMediaTap(event);
+    if (this.isMobile() && this.isImage() && isMediaTarget(event.target)) {
+      this.chrome.handleMobileMediaTap(
+        event,
+        (e) => this.gestures.clientPointFromEvent(e),
+        (point) => this.commitFavoriteToggle(false, point),
+      );
       return;
     }
 
-    if (!this.isMobile() && this.isImage() && this.isMediaTarget(event.target)) {
-      if (this.suppressMediaClick) {
-        this.suppressMediaClick = false;
+    if (!this.isMobile() && this.isImage() && isMediaTarget(event.target)) {
+      if (this.gestures.consumeSuppressedMediaClick()) {
         return;
       }
       const mouseEvent = event as MouseEvent;
-      this.revealChrome();
-      this.applyZoom(this.zoom() > 1 ? 1 : 2, mouseEvent.clientX, mouseEvent.clientY);
+      this.chrome.revealChrome();
+      this.gestures.toggleZoom(mouseEvent.clientX, mouseEvent.clientY);
       return;
     }
 
     if (this.chromeVisible()) {
-      this.hideChrome();
+      this.chrome.hideChrome();
       return;
     }
 
-    this.revealChrome();
+    this.chrome.revealChrome();
   }
 
   toggleFavorite(): void {
@@ -506,31 +403,23 @@ export class MediaInspectorDialogComponent {
   }
 
   onSheetHandlePointerDown(event: PointerEvent): void {
-    if (!this.isMobile() || !isTouchLikePointer(event.pointerType)) {
-      return;
-    }
-
-    if (event.pointerType === 'mouse' && event.button !== 0) {
-      return;
-    }
-
-    event.preventDefault();
-    this.revealChrome();
-    this.detailsPointerId = event.pointerId;
-    this.detailsStartX = event.clientX;
-    this.detailsStartY = event.clientY;
+    this.gestures.onSheetHandlePointerDown(event);
   }
 
   addTypedTag(): void {
-    this.commitTag(this.tagInputControl.getRawValue());
+    this.commitChip('tags', this.tagInputControl, this.tagInputControl.getRawValue());
   }
 
   addTypedCharacter(): void {
-    this.commitCharacter(this.characterInputControl.getRawValue());
+    this.commitChip(
+      'characterNames',
+      this.characterInputControl,
+      this.characterInputControl.getRawValue(),
+    );
   }
 
   addTypedSeries(): void {
-    this.commitSeries(this.seriesInputControl.getRawValue());
+    this.commitChip('seriesNames', this.seriesInputControl, this.seriesInputControl.getRawValue());
   }
 
   addTypedTagFromEvent(event: Event): void {
@@ -549,101 +438,62 @@ export class MediaInspectorDialogComponent {
   }
 
   onTagPaste(event: ClipboardEvent): void {
-    const values = commaSeparatedPasteValues(event);
-    if (values === null) {
-      return;
-    }
-    event.preventDefault();
-    values.forEach((value) => this.commitTag(value));
-    this.tagInputControl.setValue('', { emitEvent: false });
-    this.tagSuggestions.set([]);
+    this.handleChipPaste(event, 'tags', this.tagInputControl, () => this.tagSuggestions.set([]));
   }
 
   onCharacterPaste(event: ClipboardEvent): void {
-    const values = commaSeparatedPasteValues(event);
-    if (values === null) {
-      return;
-    }
-    event.preventDefault();
-    values.forEach((value) => this.commitCharacter(value));
-    this.characterInputControl.setValue('', { emitEvent: false });
-    this.characterSuggestions.set([]);
+    this.handleChipPaste(event, 'characterNames', this.characterInputControl, () =>
+      this.characterSuggestions.set([]),
+    );
   }
 
   onSeriesPaste(event: ClipboardEvent): void {
-    const values = commaSeparatedPasteValues(event);
-    if (values === null) {
-      return;
-    }
-    event.preventDefault();
-    values.forEach((value) => this.commitSeries(value));
-    this.seriesInputControl.setValue('', { emitEvent: false });
-    this.seriesSuggestions.set([]);
+    this.handleChipPaste(event, 'seriesNames', this.seriesInputControl, () =>
+      this.seriesSuggestions.set([]),
+    );
   }
 
   selectTag(tagName: string): void {
-    this.commitTag(tagName);
+    this.commitChip('tags', this.tagInputControl, tagName);
   }
 
   selectCharacter(characterName: string): void {
-    this.commitCharacter(characterName);
+    this.commitChip('characterNames', this.characterInputControl, characterName);
   }
 
   selectSeries(seriesName: string): void {
-    this.commitSeries(seriesName);
+    this.commitChip('seriesNames', this.seriesInputControl, seriesName);
   }
 
   removeTag(tag: string): void {
-    this.draft.update((draft) => ({
-      ...draft,
-      tags: draft.tags.filter((value) => value !== tag),
-    }));
-    this.refreshSuggestionFilters();
+    this.removeChip('tags', tag);
   }
 
   removeCharacter(characterName: string): void {
-    this.draft.update((draft) => ({
-      ...draft,
-      characterNames: draft.characterNames.filter((value) => value !== characterName),
-    }));
-    this.refreshSuggestionFilters();
+    this.removeChip('characterNames', characterName);
   }
 
   removeSeries(seriesName: string): void {
-    this.draft.update((draft) => ({
-      ...draft,
-      seriesNames: draft.seriesNames.filter((value) => value !== seriesName),
-    }));
-    this.refreshSuggestionFilters();
+    this.removeChip('seriesNames', seriesName);
   }
 
   onOcrOverrideInput(event: Event): void {
     const target = event.target as HTMLTextAreaElement | null;
-    if (!target) {
-      return;
+    if (target) {
+      this.updateOcrOverride(target.value);
     }
-    this.updateOcrOverride(target.value);
   }
 
   updateOcrOverride(value: string): void {
-    this.draft.update((draft) => ({
-      ...draft,
-      ocrTextOverride: value,
-    }));
+    this.draft.update((draft) => ({ ...draft, ocrTextOverride: value }));
   }
 
   updateNsfwOverride(value: boolean | null): void {
-    this.draft.update((draft) => ({
-      ...draft,
-      nsfwOverride: value,
-    }));
+    this.draft.update((draft) => ({ ...draft, nsfwOverride: value }));
   }
 
   updateSensitiveOverride(value: boolean | null): void {
-    this.draft.update((draft) => ({
-      ...draft,
-      sensitiveOverride: value,
-    }));
+    this.draft.update((draft) => ({ ...draft, sensitiveOverride: value }));
   }
 
   save(): void {
@@ -652,29 +502,12 @@ export class MediaInspectorDialogComponent {
       return;
     }
 
-    this.revealChrome();
+    this.chrome.revealChrome();
     this.saving.set(true);
     const draft = this.draft();
-    const ocrTextOverride = draft.ocrTextOverride.trim();
 
     this.mediaService
-      .update(media.id, {
-        tags: [...draft.tags],
-        entities: [
-          ...draft.characterNames.map((name) => ({
-            entity_type: MediaEntityType.CHARACTER,
-            name,
-          })),
-          ...draft.seriesNames.map((name) => ({
-            entity_type: MediaEntityType.SERIES,
-            name,
-          })),
-        ],
-        ocr_text_override: ocrTextOverride ? ocrTextOverride : null,
-        is_nsfw_override: draft.nsfwOverride,
-        is_sensitive_override: draft.sensitiveOverride,
-        version: media.version,
-      })
+      .update(media.id, buildMediaUpdatePayload(draft, media.version))
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (updated) => {
@@ -700,13 +533,7 @@ export class MediaInspectorDialogComponent {
   }
 
   onWheelZoom(event: WheelEvent): void {
-    if (!event.ctrlKey || !this.isImage() || this.loading() || !this.mediaUrl()) {
-      return;
-    }
-
-    this.revealChrome();
-    event.preventDefault();
-    this.applyZoom(this.zoom() + -event.deltaY * 0.0015, event.clientX, event.clientY);
+    this.gestures.onWheelZoom(event);
   }
 
   onMediaDragStart(event: DragEvent): void {
@@ -716,148 +543,34 @@ export class MediaInspectorDialogComponent {
       return;
     }
 
-    this.suppressMediaClick = true;
+    this.gestures.markSuppressMediaClick();
     populateMediaDragData(event.dataTransfer, this.media(), url);
   }
 
   onStagePointerDown(event: PointerEvent): void {
-    if (!this.isImage() || this.loading() || !this.mediaUrl()) {
-      return;
-    }
-
-    if (event.pointerType === 'mouse' && event.button !== 0) {
-      return;
-    }
-
-    if (this.isEditableTarget(event.target)) {
-      return;
-    }
-
-    this.suppressMediaClick = false;
-
-    if (event.pointerType === 'mouse' && this.mediaDraggable() && this.isMediaTarget(event.target)) {
-      return;
-    }
-
-    event.preventDefault();
-    this.activePointers.set(event.pointerId, {
-      clientX: event.clientX,
-      clientY: event.clientY,
-      pointerType: event.pointerType,
-    });
-
-    if (this.activePointers.size >= 2) {
-      this.beginPinchGesture();
-      return;
-    }
-
-    const pointer = this.activePointers.get(event.pointerId);
-    if (!pointer) {
-      return;
-    }
-    this.beginSinglePointerGesture(event.pointerId, pointer);
+    this.gestures.onStagePointerDown(event);
   }
 
   @HostListener('document:pointermove', ['$event'])
   onPointerMove(event: PointerEvent): void {
-    if (this.detailsPointerId === event.pointerId) {
-      this.revealChrome();
-      const deltaX = Math.abs(event.clientX - this.detailsStartX);
-      const deltaY = Math.abs(event.clientY - this.detailsStartY);
-      if (deltaY > deltaX && deltaY > 8) {
-        event.preventDefault();
-      }
-      return;
-    }
-
-    const trackedPointer = this.activePointers.get(event.pointerId);
-    if (!trackedPointer) {
-      return;
-    }
-
-    this.revealChrome();
-    this.activePointers.set(event.pointerId, {
-      ...trackedPointer,
-      clientX: event.clientX,
-      clientY: event.clientY,
-    });
-
-    if (this.activePointers.size >= 2) {
-      this.updatePinchGesture();
-      return;
-    }
-
-    if (this.gestureMode === 'pinch') {
-      const remainingPointer = this.firstPointer();
-      if (remainingPointer) {
-        this.beginSinglePointerGesture(remainingPointer.id, remainingPointer.pointer);
-      }
-    }
-
-    if (this.gestureMode !== 'pan' || this.panPointerId !== event.pointerId) {
-      return;
-    }
-
-    if (Math.hypot(event.clientX - this.pointerStartX, event.clientY - this.pointerStartY) > 4) {
-      this.suppressMediaClick = true;
-    }
-
-    this.dragging.set(true);
-    this.applyPan(
-      this.panStartX + event.clientX - this.pointerStartX,
-      this.panStartY + event.clientY - this.pointerStartY,
-    );
+    this.gestures.onPointerMove(event);
   }
 
   @HostListener('document:pointerup', ['$event'])
   @HostListener('document:pointercancel', ['$event'])
   stopPointerInteraction(event: PointerEvent): void {
-    if (this.detailsPointerId === event.pointerId) {
-      this.finishDetailsSwipeGesture(event.clientX, event.clientY);
-      this.clearDetailsSwipeGesture();
-      return;
-    }
-
-    const trackedPointer = this.activePointers.get(event.pointerId);
-    if (!trackedPointer) {
-      return;
-    }
-
-    if (
-      this.gestureMode === 'swipe' &&
-      this.swipePointerId === event.pointerId &&
-      this.zoom() <= 1
-    ) {
-      this.finishSwipeGesture(event.clientX, event.clientY);
-    }
-
-    this.activePointers.delete(event.pointerId);
-
-    if (this.activePointers.size >= 2) {
-      this.beginPinchGesture();
-      return;
-    }
-
-    if (this.activePointers.size === 1) {
-      const remainingPointer = this.firstPointer();
-      if (remainingPointer) {
-        this.beginSinglePointerGesture(remainingPointer.id, remainingPointer.pointer);
-      }
-      return;
-    }
-
-    this.clearGestureState();
+    this.gestures.stopPointerInteraction(event);
   }
 
   @HostListener('document:keydown', ['$event'])
   onKeydown(event: KeyboardEvent): void {
-    this.revealChrome();
+    this.chrome.revealChrome();
     if (event.key === 'Escape') {
       this.close();
       return;
     }
 
-    if (this.isEditableTarget(event.target)) {
+    if (isEditableTarget(event.target)) {
       return;
     }
 
@@ -891,10 +604,9 @@ export class MediaInspectorDialogComponent {
   }
 
   relatedPostSubtitle(post: RelatedMediaRead): string {
-    return [
-      formatMediaType(post.media_type),
-      formatDateTime(post.metadata.captured_at),
-    ].filter(Boolean).join(' • ');
+    return [formatMediaType(post.media_type), formatDateTime(post.metadata.captured_at)]
+      .filter(Boolean)
+      .join(' • ');
   }
 
   relatedPostSimilarity(post: RelatedMediaRead): string {
@@ -930,98 +642,6 @@ export class MediaInspectorDialogComponent {
     this.metadataFilterSelected.emit(selection);
   }
 
-  private recordCharacterFeedbackForSave(mediaId: string, characterNames: string[]): void {
-    const finalNames = characterNames.map((name) => name.trim()).filter((name) => !!name);
-    if (finalNames.length === 0) {
-      return;
-    }
-
-    const finalNameKeys = new Set(finalNames.map((name) => normalizeNameKey(name)));
-    const suggestions = uniqueClassificationSuggestions(this.fallbackCharacterSuggestions());
-    const suggestedKeys = new Set(suggestions.map((suggestion) => normalizeNameKey(suggestion.name)));
-    const payloads: LibraryClassificationFeedbackCreate[] = [];
-
-    for (const suggestion of suggestions) {
-      payloads.push({
-        media_id: mediaId,
-        entity_type: 'character',
-        suggested_entity_id: suggestion.entity_id ?? null,
-        suggested_name: suggestion.name,
-        series_name: suggestion.series_name ?? null,
-        action: finalNameKeys.has(normalizeNameKey(suggestion.name)) ? 'accepted' : 'rejected',
-        source: suggestion.source ?? null,
-        model_version: suggestion.model_version ?? null,
-        similarity: suggestion.visual_similarity ?? suggestion.confidence,
-        explanation: suggestion.explanation ?? null,
-      });
-    }
-
-    for (const name of finalNames) {
-      if (suggestedKeys.has(normalizeNameKey(name))) {
-        continue;
-      }
-      payloads.push({
-        media_id: mediaId,
-        entity_type: 'character',
-        suggested_name: name,
-        action: 'accepted',
-        source: 'manual_correction',
-        similarity: null,
-        explanation: null,
-      });
-    }
-
-    if (payloads.length === 0) {
-      return;
-    }
-    const recordFeedback = this.mediaService.recordLibraryClassificationFeedbackBulk?.bind(this.mediaService);
-    if (!recordFeedback) {
-      return;
-    }
-    recordFeedback({ items: payloads })
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({ error: () => undefined });
-  }
-
-  private navigateTo(index: number): void {
-    if (index < 0 || index >= this.items().length) {
-      return;
-    }
-
-    const item = this.items()[index];
-    if (!item) {
-      return;
-    }
-
-    this.revealChrome();
-    this.activeIndex.set(index);
-    this.activeMediaChanged.emit(item.id);
-    this.editing.set(false);
-    this.resetViewport();
-    this.beginLoadForActiveItem();
-    this.resetDraftFromCurrentMedia();
-  }
-
-  private configureMedia(items: MediaRead[], activeMediaId: string | null): void {
-    if (!activeMediaId || items.length === 0) {
-      return;
-    }
-
-    const nextItems = [...items];
-    const nextIndex = Math.max(0, nextItems.findIndex((item) => item.id === activeMediaId));
-    this.items.set(nextItems);
-    this.activeIndex.set(nextIndex);
-    if (this.loadedMediaId === nextItems[nextIndex]?.id) {
-      return;
-    }
-
-    this.editing.set(false);
-    this.resetViewport();
-    this.beginLoadForActiveItem();
-    this.resetDraftFromCurrentMedia();
-    this.revealChrome();
-  }
-
   onMediaFileError(): void {
     this.fileError.set('Unable to load the media file.');
     this.loadingFile.set(false);
@@ -1040,38 +660,67 @@ export class MediaInspectorDialogComponent {
   }
 
   resetZoom(): void {
-    this.applyZoom(1);
+    this.gestures.resetZoom();
   }
 
-  private applyZoom(value: number, anchorClientX?: number, anchorClientY?: number): void {
-    const nextZoom = clampNumber(value, 1, 6);
-    if (nextZoom <= 1) {
-      this.resetViewport();
+  private recordCharacterFeedbackForSave(mediaId: string, characterNames: string[]): void {
+    const payloads = buildCharacterFeedbackPayloads(
+      mediaId,
+      characterNames,
+      this.fallbackCharacterSuggestions(),
+    );
+    if (payloads.length === 0) {
       return;
     }
 
-    let nextPanX = this.panX();
-    let nextPanY = this.panY();
-    if (anchorClientX != null && anchorClientY != null) {
-      const anchor = this.relativePointFromClient(anchorClientX, anchorClientY);
-      if (anchor) {
-        const scaleRatio = nextZoom / this.zoom();
-        nextPanX = anchor.x - scaleRatio * (anchor.x - nextPanX);
-        nextPanY = anchor.y - scaleRatio * (anchor.y - nextPanY);
-      }
+    const recordFeedback = this.mediaService.recordLibraryClassificationFeedbackBulk?.bind(
+      this.mediaService,
+    );
+    if (!recordFeedback) {
+      return;
     }
-
-    const clampedPan = this.clampPan(nextPanX, nextPanY, nextZoom);
-    this.zoom.set(nextZoom);
-    this.panX.set(clampedPan.x);
-    this.panY.set(clampedPan.y);
+    recordFeedback({ items: payloads })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({ error: () => undefined });
   }
 
-  private resetViewport(): void {
-    this.zoom.set(1);
-    this.panX.set(0);
-    this.panY.set(0);
-    this.clearGestureState();
+  private navigateTo(index: number): void {
+    if (index < 0 || index >= this.items().length) {
+      return;
+    }
+
+    const item = this.items()[index];
+    if (!item) {
+      return;
+    }
+
+    this.chrome.revealChrome();
+    this.activeIndex.set(index);
+    this.activeMediaChanged.emit(item.id);
+    this.editing.set(false);
+    this.gestures.resetViewport();
+    this.beginLoadForActiveItem();
+    this.resetDraftFromCurrentMedia();
+  }
+
+  private configureMedia(items: MediaRead[], activeMediaId: string | null): void {
+    if (!activeMediaId || items.length === 0) {
+      return;
+    }
+
+    const nextItems = [...items];
+    const nextIndex = Math.max(0, nextItems.findIndex((item) => item.id === activeMediaId));
+    this.items.set(nextItems);
+    this.activeIndex.set(nextIndex);
+    if (this.loadedMediaId === nextItems[nextIndex]?.id) {
+      return;
+    }
+
+    this.editing.set(false);
+    this.gestures.resetViewport();
+    this.beginLoadForActiveItem();
+    this.resetDraftFromCurrentMedia();
+    this.chrome.revealChrome();
   }
 
   private beginLoadForActiveItem(): void {
@@ -1080,7 +729,7 @@ export class MediaInspectorDialogComponent {
       return;
     }
 
-    this.revealChrome();
+    this.chrome.revealChrome();
     this.loadedMediaId = media.id;
     const requestId = ++this.loadRequestId;
     this.detail.set(null);
@@ -1127,11 +776,8 @@ export class MediaInspectorDialogComponent {
 
   private loadFallbackClassificationSuggestionsForActiveItem(): void {
     const media = this.activeItem();
-    if (!media) {
-      return;
-    }
-
     if (
+      !media ||
       this.classificationSuggestionsMediaId === media.id ||
       this.loadingClassificationSuggestionsMediaId === media.id
     ) {
@@ -1188,39 +834,37 @@ export class MediaInspectorDialogComponent {
     this.fallbackSeriesSuggestions.set([]);
   }
 
+  private connectAutocomplete<T>(
+    control: FormControl<string>,
+    fetch: (query: string) => Observable<T[]>,
+    onResult: (items: T[]) => void,
+  ): void {
+    control.valueChanges
+      .pipe(
+        debounceTime(150),
+        distinctUntilChanged(),
+        switchMap((value) => {
+          const query = value.trim();
+          return query ? fetch(query) : of([] as T[]);
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe(onResult);
+  }
+
   private loadRelatedPreviews(posts: RelatedMediaRead[]): void {
     const requestId = ++this.relatedPreviewRequestId;
-    const urls: Record<string, string> = {};
-    const failed: Record<string, boolean> = {};
-
-    for (const post of posts) {
-      const url = this.relatedPreviewSource(post);
-      if (url) {
-        urls[post.id] = url;
-      } else {
-        failed[post.id] = true;
-      }
-    }
-
+    const { urls, failed } = resolveRelatedPreviewUrls(
+      posts,
+      (id, version) => this.mediaService.buildPosterUrl(id, version),
+      (id, version) => this.mediaService.buildThumbnailUrl(id, version),
+    );
     if (requestId !== this.relatedPreviewRequestId) {
       return;
     }
 
     this.relatedPreviewUrls.set(urls);
     this.relatedPreviewFailed.set(failed);
-  }
-
-  private relatedPreviewSource(post: RelatedMediaRead): string | null {
-    if (
-      post.media_type !== MediaType.IMAGE &&
-      post.poster_status === ProcessingStatus.DONE
-    ) {
-      return this.mediaService.buildPosterUrl(post.id, post.version);
-    }
-    if (post.thumbnail_status === ProcessingStatus.DONE) {
-      return this.mediaService.buildThumbnailUrl(post.id, post.version);
-    }
-    return null;
   }
 
   private clearRelatedPreviews(): void {
@@ -1241,10 +885,7 @@ export class MediaInspectorDialogComponent {
     this.mediaUpdated.emit(updated);
     const detail = this.detail();
     if (detail?.id === updated.id) {
-      this.detail.set({
-        ...detail,
-        ...updated,
-      });
+      this.detail.set({ ...detail, ...updated });
     }
   }
 
@@ -1256,25 +897,7 @@ export class MediaInspectorDialogComponent {
   }
 
   private resetDraftFromMedia(media: MediaRead | MediaDetail): void {
-    const detail = media as MediaDetail;
-    const characterNames = dedupeNames(
-      (detail.entities ?? [])
-        .filter((entity) => entity.entity_type === MediaEntityType.CHARACTER)
-        .map((entity) => entity.name),
-    );
-    const seriesNames = dedupeNames(
-      (detail.entities ?? [])
-        .filter((entity) => entity.entity_type === MediaEntityType.SERIES)
-        .map((entity) => entity.name),
-    );
-    this.draft.set({
-      tags: [...media.tags],
-      characterNames,
-      seriesNames,
-      ocrTextOverride: media.ocr_text_override ?? '',
-      nsfwOverride: media.is_nsfw_override ?? null,
-      sensitiveOverride: media.is_sensitive_override ?? null,
-    });
+    this.draft.set(buildMetadataDraftFromMedia(media));
     this.tagInputControl.setValue('', { emitEvent: false });
     this.characterInputControl.setValue('', { emitEvent: false });
     this.seriesInputControl.setValue('', { emitEvent: false });
@@ -1296,203 +919,52 @@ export class MediaInspectorDialogComponent {
     );
   }
 
-  private commitTag(rawValue: string): void {
-    const tag = normalizeChipValue(rawValue);
-    if (!tag) {
-      this.tagInputControl.setValue('', { emitEvent: false });
-      return;
-    }
-
-    this.draft.update((draft) => ({
-      ...draft,
-      tags: draft.tags.includes(tag) ? draft.tags : [...draft.tags, tag],
-    }));
-    this.tagInputControl.setValue('', { emitEvent: false });
-    this.refreshSuggestionFilters();
-  }
-
-  private commitCharacter(rawValue: string): void {
-    const characterName = normalizeChipValue(rawValue);
-    if (!characterName) {
-      this.characterInputControl.setValue('', { emitEvent: false });
-      return;
-    }
-
-    this.draft.update((draft) => ({
-      ...draft,
-      characterNames: draft.characterNames.includes(characterName)
-        ? draft.characterNames
-        : [...draft.characterNames, characterName],
-    }));
-    this.characterInputControl.setValue('', { emitEvent: false });
-    this.refreshSuggestionFilters();
-  }
-
-  private commitSeries(rawValue: string): void {
-    const seriesName = normalizeChipValue(rawValue);
-    if (!seriesName) {
-      this.seriesInputControl.setValue('', { emitEvent: false });
-      return;
-    }
-
-    this.draft.update((draft) => ({
-      ...draft,
-      seriesNames: draft.seriesNames.includes(seriesName)
-        ? draft.seriesNames
-        : [...draft.seriesNames, seriesName],
-    }));
-    this.seriesInputControl.setValue('', { emitEvent: false });
-    this.refreshSuggestionFilters();
-  }
-
-  private entityDisplayItems(entityType: MediaEntityType) {
-    return (this.detail()?.entities ?? [])
-      .filter((entity) => entity.entity_type === entityType)
-      .map((entity) => ({
-        name: entity.name,
-        label: formatMetadataName(entity.name),
-        details: [
-          entity.role ? humanizeBackendLabel(entity.role) : '',
-          entity.source ? humanizeBackendLabel(entity.source) : '',
-          entity.confidence == null ? '' : `Confidence ${formatConfidence(entity.confidence)}`,
-        ]
-          .filter(Boolean)
-          .join(' • '),
-      }));
-  }
-
-  private isEditableTarget(target: EventTarget | null): boolean {
-    if (!(target instanceof HTMLElement)) {
-      return false;
-    }
-
-    if (
-      target.closest(
-        'button, a, input, textarea, select, option, [role="button"], [contenteditable="true"]',
-      )
-    ) {
-      return true;
-    }
-
-    const tagName = target.tagName.toLowerCase();
-    return (
-      tagName === 'input' ||
-      tagName === 'textarea' ||
-      tagName === 'select' ||
-      target.isContentEditable
-    );
-  }
-
-  private beginSinglePointerGesture(pointerId: number, pointer: PointerTracker): void {
-    this.pointerStartX = pointer.clientX;
-    this.pointerStartY = pointer.clientY;
-    this.panStartX = this.panX();
-    this.panStartY = this.panY();
-    this.panPointerId = null;
-    this.swipePointerId = null;
-
-    if (this.zoom() > 1) {
-      this.gestureMode = 'pan';
-      this.panPointerId = pointerId;
-      this.dragging.set(true);
-      return;
-    }
-
-    this.dragging.set(false);
-    if (isTouchLikePointer(pointer.pointerType)) {
-      this.gestureMode = 'swipe';
-      this.swipePointerId = pointerId;
-      return;
-    }
-
-    this.gestureMode = 'idle';
-  }
-
-  private beginPinchGesture(): void {
-    const pinchData = this.currentPinchData();
-    if (!pinchData) {
-      return;
-    }
-
-    this.gestureMode = 'pinch';
-    this.dragging.set(true);
-    this.swipePointerId = null;
-    this.panPointerId = null;
-    this.pinchDistance = pinchData.distance;
-    this.pinchMidpoint = pinchData.midpoint;
-  }
-
-  private updatePinchGesture(): void {
-    const pinchData = this.currentPinchData();
-    if (!pinchData || this.pinchMidpoint == null || this.pinchDistance <= 0) {
-      return;
-    }
-
-    const previousMidpoint = this.pinchMidpoint;
-    const deltaX = pinchData.midpoint.x - previousMidpoint.x;
-    const deltaY = pinchData.midpoint.y - previousMidpoint.y;
-    const targetZoom = this.zoom() * (pinchData.distance / this.pinchDistance);
-
-    this.panStartX = this.panX() + deltaX;
-    this.panStartY = this.panY() + deltaY;
-    this.panX.set(this.panStartX);
-    this.panY.set(this.panStartY);
-    this.applyZoom(targetZoom, pinchData.midpoint.x, pinchData.midpoint.y);
-
-    this.pinchDistance = pinchData.distance;
-    this.pinchMidpoint = pinchData.midpoint;
-  }
-
-  private finishSwipeGesture(clientX: number, clientY: number): void {
-    const deltaX = clientX - this.pointerStartX;
-    const deltaY = clientY - this.pointerStartY;
-    if (Math.abs(deltaX) < 60 || Math.abs(deltaY) > 48 || Math.abs(deltaX) <= Math.abs(deltaY)) {
-      return;
-    }
-
-    if (deltaX < 0) {
-      this.next();
-      return;
-    }
-
-    this.previous();
-  }
-
-  private finishDetailsSwipeGesture(clientX: number, clientY: number): void {
-    const deltaX = clientX - this.detailsStartX;
-    const deltaY = clientY - this.detailsStartY;
-    if (Math.abs(deltaY) < 48 || Math.abs(deltaY) <= Math.abs(deltaX)) {
-      return;
-    }
-
-    this.lastSheetSwipeAt = Date.now();
-    this.mobileDetailsOpen.set(deltaY < 0);
-  }
-
-  private handleMobileMediaTap(event: Event): void {
-    const now = Date.now();
-    if (
-      this.pendingMediaTapTimer &&
-      now - this.lastMediaTapAt <= MediaInspectorDialogComponent.DOUBLE_TAP_DELAY_MS
-    ) {
-      const point = this.clientPointFromEvent(event);
-      this.clearPendingMediaTap();
-      this.revealChrome();
-      this.commitFavoriteToggle(false, point);
-      return;
-    }
-
-    this.lastMediaTapAt = now;
-    this.pendingMediaTapTimer = setTimeout(() => {
-      this.pendingMediaTapTimer = null;
-      this.lastMediaTapAt = 0;
-      if (this.chromeVisible()) {
-        this.hideChrome();
-        return;
+  private commitChip(
+    field: 'tags' | 'characterNames' | 'seriesNames',
+    control: FormControl<string>,
+    rawValue: string,
+    clearInput = true,
+  ): void {
+    const value = normalizeChipValue(rawValue);
+    if (!value) {
+      if (clearInput) {
+        control.setValue('', { emitEvent: false });
       }
+      return;
+    }
 
-      this.revealChrome();
-    }, MediaInspectorDialogComponent.DOUBLE_TAP_DELAY_MS);
+    this.draft.update((draft) => ({
+      ...draft,
+      [field]: draft[field].includes(value) ? draft[field] : [...draft[field], value],
+    }));
+    if (clearInput) {
+      control.setValue('', { emitEvent: false });
+    }
+    this.refreshSuggestionFilters();
+  }
+
+  private removeChip(field: 'tags' | 'characterNames' | 'seriesNames', target: string): void {
+    this.draft.update((draft) => ({
+      ...draft,
+      [field]: draft[field].filter((value) => value !== target),
+    }));
+    this.refreshSuggestionFilters();
+  }
+
+  private handleChipPaste(
+    event: ClipboardEvent,
+    field: 'tags' | 'characterNames' | 'seriesNames',
+    control: FormControl<string>,
+    clearSuggestions: () => void,
+  ): void {
+    const values = commaSeparatedPasteValues(event);
+    if (values === null) {
+      return;
+    }
+    event.preventDefault();
+    values.forEach((value) => this.commitChip(field, control, value, false));
+    control.setValue('', { emitEvent: false });
+    clearSuggestions();
   }
 
   private commitFavoriteToggle(forceAdd: boolean, feedbackPoint?: GesturePoint | null): void {
@@ -1502,18 +974,15 @@ export class MediaInspectorDialogComponent {
     }
 
     if (forceAdd && media.is_favorited) {
-      this.showFavoriteFeedback(feedbackPoint, true);
+      this.chrome.showFavoriteFeedback(this.isMobile(), feedbackPoint, true);
       return;
     }
 
     const nextFavorited = forceAdd ? true : !media.is_favorited;
-    const optimistic = {
-      ...media,
-      is_favorited: nextFavorited,
-    };
+    const optimistic = { ...media, is_favorited: nextFavorited };
 
-    this.revealChrome();
-    this.showFavoriteFeedback(feedbackPoint, nextFavorited);
+    this.chrome.revealChrome();
+    this.chrome.showFavoriteFeedback(this.isMobile(), feedbackPoint, nextFavorited);
     this.favoritePending.set(true);
     this.applyLocalMediaUpdate(optimistic);
     this.galleryStore
@@ -1533,238 +1002,4 @@ export class MediaInspectorDialogComponent {
         },
       });
   }
-
-  private applyPan(nextPanX: number, nextPanY: number): void {
-    const clampedPan = this.clampPan(nextPanX, nextPanY, this.zoom());
-    this.panX.set(clampedPan.x);
-    this.panY.set(clampedPan.y);
-  }
-
-  private clampPan(panX: number, panY: number, zoom: number): GesturePoint {
-    if (zoom <= 1) {
-      return { x: 0, y: 0 };
-    }
-
-    const stage = this.zoomStage()?.nativeElement;
-    if (!stage) {
-      return { x: panX, y: panY };
-    }
-
-    const bounds = stage.getBoundingClientRect();
-    const maxPanX = Math.max(0, (bounds.width * zoom - bounds.width) / 2);
-    const maxPanY = Math.max(0, (bounds.height * zoom - bounds.height) / 2);
-    return {
-      x: clampNumber(panX, -maxPanX, maxPanX),
-      y: clampNumber(panY, -maxPanY, maxPanY),
-    };
-  }
-
-  private relativePointFromClient(clientX: number, clientY: number): GesturePoint | null {
-    const stage = this.zoomStage()?.nativeElement;
-    if (!stage) {
-      return null;
-    }
-
-    const bounds = stage.getBoundingClientRect();
-    return {
-      x: clientX - (bounds.left + bounds.width / 2),
-      y: clientY - (bounds.top + bounds.height / 2),
-    };
-  }
-
-  private currentPinchData():
-    | {
-        distance: number;
-        midpoint: GesturePoint;
-      }
-    | null {
-    const pointers = Array.from(this.activePointers.values()).filter((pointer) =>
-      isTouchLikePointer(pointer.pointerType),
-    );
-    if (pointers.length < 2) {
-      return null;
-    }
-
-    const [first, second] = pointers;
-    return {
-      distance: distanceBetweenPoints(first, second),
-      midpoint: {
-        x: (first.clientX + second.clientX) / 2,
-        y: (first.clientY + second.clientY) / 2,
-      },
-    };
-  }
-
-  private firstPointer():
-    | {
-        id: number;
-        pointer: PointerTracker;
-      }
-    | null {
-    const entry = this.activePointers.entries().next();
-    if (entry.done) {
-      return null;
-    }
-
-    const [id, pointer] = entry.value;
-    return { id, pointer };
-  }
-
-  private clearGestureState(): void {
-    this.gestureMode = 'idle';
-    this.dragging.set(false);
-    this.swipePointerId = null;
-    this.panPointerId = null;
-    this.pinchDistance = 0;
-    this.pinchMidpoint = null;
-    this.activePointers.clear();
-  }
-
-  private clearDetailsSwipeGesture(): void {
-    this.detailsPointerId = null;
-    this.detailsStartX = 0;
-    this.detailsStartY = 0;
-  }
-
-  private revealChrome(): void {
-    this.clearPendingMediaTap();
-    this.chromeVisible.set(true);
-    this.scheduleChromeHide();
-  }
-
-  private hideChrome(): void {
-    this.clearPendingMediaTap();
-    this.clearChromeHideTimer();
-    this.chromeVisible.set(false);
-  }
-
-  private scheduleChromeHide(): void {
-    this.clearChromeHideTimer();
-    this.chromeHideTimer = setTimeout(() => {
-      this.chromeVisible.set(false);
-      this.chromeHideTimer = null;
-    }, MediaInspectorDialogComponent.CHROME_HIDE_DELAY_MS);
-  }
-
-  private clearChromeHideTimer(): void {
-    if (this.chromeHideTimer == null) {
-      return;
-    }
-
-    clearTimeout(this.chromeHideTimer);
-    this.chromeHideTimer = null;
-  }
-
-  private clearPendingMediaTap(): void {
-    if (this.pendingMediaTapTimer == null) {
-      return;
-    }
-
-    clearTimeout(this.pendingMediaTapTimer);
-    this.pendingMediaTapTimer = null;
-    this.lastMediaTapAt = 0;
-  }
-
-  private showFavoriteFeedback(point: GesturePoint | null | undefined, favorited: boolean): void {
-    if (!this.isMobile() || !point) {
-      return;
-    }
-
-    this.favoriteFeedbackId += 1;
-    this.favoriteFeedback.set({
-      favorited,
-      id: this.favoriteFeedbackId,
-      x: point.x,
-      y: point.y,
-    });
-
-    if (this.favoriteFeedbackTimer != null) {
-      clearTimeout(this.favoriteFeedbackTimer);
-    }
-    this.favoriteFeedbackTimer = setTimeout(() => {
-      this.favoriteFeedback.set(null);
-      this.favoriteFeedbackTimer = null;
-    }, MediaInspectorDialogComponent.FAVORITE_FEEDBACK_MS);
-  }
-
-  private clearFavoriteFeedback(): void {
-    if (this.favoriteFeedbackTimer != null) {
-      clearTimeout(this.favoriteFeedbackTimer);
-      this.favoriteFeedbackTimer = null;
-    }
-    this.favoriteFeedback.set(null);
-  }
-
-  private clientPointFromEvent(event: Event): GesturePoint | null {
-    const pointerLike = event as MouseEvent;
-    if (typeof pointerLike.clientX === 'number' && typeof pointerLike.clientY === 'number') {
-      const stage = this.zoomStage()?.nativeElement;
-      if (!stage) {
-        return null;
-      }
-
-      const bounds = stage.getBoundingClientRect();
-      return {
-        x: pointerLike.clientX - bounds.left,
-        y: pointerLike.clientY - bounds.top,
-      };
-    }
-
-    return null;
-  }
-
-  private isInteractiveTarget(target: EventTarget | null): boolean {
-    if (!(target instanceof HTMLElement)) {
-      return false;
-    }
-
-    return (
-      target.closest(
-        'button, a, input, textarea, select, option, [role="button"], [contenteditable="true"], .mat-mdc-chip, .mat-mdc-chip-row, .mat-mdc-option',
-      ) != null
-    );
-  }
-
-  private isMediaTarget(target: EventTarget | null): boolean {
-    return target instanceof HTMLElement && target.closest('.inspector-media') != null;
-  }
-}
-
-function clampNumber(value: number, min: number, max: number): number {
-  return Math.min(Math.max(value, min), max);
-}
-
-function normalizeChipValue(value: string | null | undefined): string | null {
-  const normalized = value?.trim() ?? '';
-  return normalized ? normalized : null;
-}
-
-function dedupeNames(values: string[]): string[] {
-  return Array.from(new Set(values.map((value) => value.trim()).filter(Boolean)));
-}
-
-function normalizeNameKey(value: string): string {
-  return value.trim().toLocaleLowerCase();
-}
-
-function uniqueClassificationSuggestions(
-  suggestions: ImportBatchRecommendationSuggestionRead[],
-): ImportBatchRecommendationSuggestionRead[] {
-  const byKey = new Map<string, ImportBatchRecommendationSuggestionRead>();
-  for (const suggestion of suggestions) {
-    const key = normalizeNameKey(suggestion.name);
-    const current = byKey.get(key);
-    if (!current || suggestion.confidence > current.confidence) {
-      byKey.set(key, suggestion);
-    }
-  }
-  return Array.from(byKey.values());
-}
-
-function isTouchLikePointer(pointerType: string): boolean {
-  return pointerType === 'touch' || pointerType === 'pen';
-}
-
-function distanceBetweenPoints(first: PointerTracker, second: PointerTracker): number {
-  return Math.hypot(second.clientX - first.clientX, second.clientY - first.clientY);
 }

@@ -83,9 +83,15 @@ async function registerRoutes(page: Page, monthDelayMs = 0, months = MONTHS) {
     const pageSize = Number(params.get('page_size') ?? 160);
 
     if (!year || !month) {
-      const story = library.get(`${STORY_YEAR}-${CURRENT_MONTH}`)![STORY_INDEX]!;
+      const story = library.get(`${STORY_YEAR}-${CURRENT_MONTH}`)?.[STORY_INDEX];
       await route.fulfill({
-        json: { items: [story], total: 1, next_cursor: null, has_more: false, page_size: pageSize },
+        json: {
+          items: story ? [story] : [],
+          total: story ? 1 : 0,
+          next_cursor: null,
+          has_more: false,
+          page_size: pageSize,
+        },
       });
       return;
     }
@@ -319,6 +325,30 @@ test.describe('Gallery stories and timeline stability', () => {
       const month = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].indexOf(monthName!) + 1;
       expect(visibleMonth, `label ${label} at ${fraction}`).toBe(`${year}-${String(month).padStart(2, '0')}`);
     }
+  });
+
+  test('bounds rendered card DOM count via row virtualization and mounts bottom card on scroll in a large month', async ({ page }) => {
+    test.setTimeout(60_000);
+    await seedAuthenticatedSession(page);
+    const largeCount = 400;
+    const months = [{ year: CURRENT_YEAR, month: CURRENT_MONTH, count: largeCount }];
+    await registerRoutes(page, 0, months);
+    await page.goto('/gallery');
+
+    const bottomId = `s-${CURRENT_YEAR}-${CURRENT_MONTH}-${largeCount - 1}`;
+    await expect(cardLocator(page, `s-${CURRENT_YEAR}-${CURRENT_MONTH}-0`)).toBeVisible();
+
+    // Scroll to the bottom in steps so all pages of the month load and row virtualization slides down.
+    for (let step = 0; step < 12; step += 1) {
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      await page.waitForTimeout(150);
+    }
+
+    const bottomCard = cardLocator(page, bottomId);
+    await expect(bottomCard).toBeInViewport();
+    const mountedCount = await page.locator('zukan-media-card[data-media-id]').count();
+    expect(mountedCount).toBeGreaterThan(0);
+    expect(mountedCount).toBeLessThan(120);
   });
 });
 

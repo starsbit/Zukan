@@ -34,7 +34,7 @@ async def test_library_enrichment_uses_exact_phash_match_for_missing_series(fake
     service._embeddings.ensure_for_media = AsyncMock()
     service._embeddings.backfill_library_embeddings = AsyncMock(return_value=0)
     service._embedding_repo.get_by_media_id = AsyncMock(return_value=None)
-    with patch('backend.app.services.library_classification.MediaEntityRepository') as entity_repo_cls:
+    with patch('backend.app.services.library_classification.service.MediaEntityRepository') as entity_repo_cls:
         entity_repo_cls.return_value.add_media_entities = AsyncMock()
         result = await service.enrich_media(target.id)
     assert result.applied == {MediaEntityType.series: ['Fate/stay night']}
@@ -54,7 +54,7 @@ async def test_library_enrichment_auto_applies_character_for_missing_slot_only(f
     service._score_character_prototypes = AsyncMock(return_value={'auto_names': ['Saber'], 'confidence': 0.91, 'suggestions': [], 'metadata': {'reason': 'prototype_auto_apply', 'explanation': 'high confidence'}})
     service._score_signatures = lambda **_: {'auto_names': [], 'confidence': None, 'suggestions': [], 'metadata': {'reason': 'suggest_only'}}
     service._record_feedback = AsyncMock()
-    with patch('backend.app.services.library_classification.MediaEntityRepository') as entity_repo_cls:
+    with patch('backend.app.services.library_classification.service.MediaEntityRepository') as entity_repo_cls:
         entity_repo_cls.return_value.add_media_entities = AsyncMock()
         result = await service.enrich_media(target.id)
     assert result.applied == {MediaEntityType.character: ['Saber']}
@@ -73,7 +73,7 @@ async def test_library_enrichment_reloads_when_passed_target_media_is_not_ready(
     service._embeddings.ensure_for_media = AsyncMock()
     service._embeddings.backfill_library_embeddings = AsyncMock(return_value=0)
     service._embedding_repo.get_by_media_id = AsyncMock(return_value=None)
-    with patch('backend.app.services.library_classification.MediaEntityRepository') as entity_repo_cls:
+    with patch('backend.app.services.library_classification.service.MediaEntityRepository') as entity_repo_cls:
         entity_repo_cls.return_value.add_media_entities = AsyncMock()
         result = await service.enrich_media(loaded_target.id, target_media=partial_target)
     service._load_media.assert_awaited_once_with(loaded_target.id)
@@ -268,7 +268,7 @@ async def test_library_enrichment_derives_series_from_existing_character_before_
     service._embedding_repo.get_by_media_id = AsyncMock(return_value=SimpleNamespace(embedding=[0.1, 0.2]))
     service._embedding_repo.nearest_neighbors = AsyncMock(return_value=[MediaNeighbor(media_id=blue_archive_neighbor.id, similarity=0.98)])
     fake_db.execute = AsyncMock(return_value=RowResult([SimpleNamespace(name='Fate/stay night', media_count=2)]))
-    with patch('backend.app.services.library_classification.MediaEntityRepository') as entity_repo_cls:
+    with patch('backend.app.services.library_classification.service.MediaEntityRepository') as entity_repo_cls:
         entity_repo_cls.return_value.add_media_entities = AsyncMock()
         result = await service.enrich_media(target.id)
     assert result.applied == {MediaEntityType.series: ['Fate/stay night']}
@@ -290,7 +290,7 @@ async def test_library_enrichment_derives_series_after_strong_character_predicti
     service._embedding_repo.get_by_media_id = AsyncMock(return_value=SimpleNamespace(embedding=[0.1, 0.2]))
     service._embedding_repo.nearest_neighbors = AsyncMock(return_value=[MediaNeighbor(media_id=saber_blue_one.id, similarity=0.94), MediaNeighbor(media_id=saber_blue_two.id, similarity=0.93)])
     fake_db.execute = AsyncMock(return_value=RowResult([SimpleNamespace(name='Fate/stay night', media_count=3)]))
-    with patch('backend.app.services.library_classification.MediaEntityRepository') as entity_repo_cls:
+    with patch('backend.app.services.library_classification.service.MediaEntityRepository') as entity_repo_cls:
         entity_repo_cls.return_value.add_media_entities = AsyncMock()
         result = await service.enrich_media(target.id)
     assert result.applied == {}
@@ -311,7 +311,7 @@ async def test_library_enrichment_returns_character_derived_series_suggestions_r
     service._embedding_repo.get_by_media_id = AsyncMock(return_value=SimpleNamespace(embedding=[0.1, 0.2]))
     service._embedding_repo.nearest_neighbors = AsyncMock(return_value=[MediaNeighbor(media_id=blue_archive_neighbor.id, similarity=0.99)])
     fake_db.execute = AsyncMock(return_value=RowResult([SimpleNamespace(name='Fate/stay night', media_count=3), SimpleNamespace(name='Fate/Zero', media_count=1)]))
-    with patch('backend.app.services.library_classification.MediaEntityRepository') as entity_repo_cls:
+    with patch('backend.app.services.library_classification.service.MediaEntityRepository') as entity_repo_cls:
         entity_repo_cls.return_value.add_media_entities = AsyncMock()
         result = await service.enrich_media(target.id, apply=False)
     assert result.applied == {}
@@ -333,7 +333,7 @@ async def test_library_enrichment_does_not_auto_apply_ambiguous_character_series
     service._embedding_repo.get_by_media_id = AsyncMock(return_value=SimpleNamespace(embedding=[0.1, 0.2]))
     service._embedding_repo.nearest_neighbors = AsyncMock(return_value=[MediaNeighbor(media_id=blue_archive_neighbor.id, similarity=0.99)])
     fake_db.execute = AsyncMock(return_value=RowResult([SimpleNamespace(name='Fate/stay night', media_count=2), SimpleNamespace(name='Fate/Zero', media_count=2)]))
-    with patch('backend.app.services.library_classification.MediaEntityRepository') as entity_repo_cls:
+    with patch('backend.app.services.library_classification.service.MediaEntityRepository') as entity_repo_cls:
         entity_repo_cls.return_value.add_media_entities = AsyncMock()
         result = await service.enrich_media(target.id)
     assert result.applied == {}
@@ -373,7 +373,7 @@ async def test_library_enrichment_falls_back_to_vector_series_when_character_inf
     service._embedding_repo.get_by_media_id = AsyncMock(return_value=SimpleNamespace(embedding=[0.1, 0.2]))
     service._embedding_repo.nearest_neighbors = AsyncMock(return_value=[MediaNeighbor(media_id=blue_archive_neighbor.id, similarity=0.98)])
     fake_db.execute = AsyncMock(return_value=RowResult([]))
-    with patch('backend.app.services.library_classification.MediaEntityRepository') as entity_repo_cls:
+    with patch('backend.app.services.library_classification.service.MediaEntityRepository') as entity_repo_cls:
         entity_repo_cls.return_value.add_media_entities = AsyncMock()
         result = await service.enrich_media(target.id)
     assert result.applied == {}
@@ -393,7 +393,7 @@ async def test_library_enrichment_returns_suggestions_for_ambiguous_neighbors(fa
     service._embeddings.backfill_library_embeddings = AsyncMock(return_value=0)
     service._embedding_repo.get_by_media_id = AsyncMock(side_effect=[SimpleNamespace(embedding=[0.1, 0.2])])
     service._embedding_repo.nearest_neighbors = AsyncMock(return_value=[MediaNeighbor(media_id=saber.id, similarity=0.81), MediaNeighbor(media_id=rin.id, similarity=0.79)])
-    with patch('backend.app.services.library_classification.MediaEntityRepository') as entity_repo_cls:
+    with patch('backend.app.services.library_classification.service.MediaEntityRepository') as entity_repo_cls:
         entity_repo_cls.return_value.add_media_entities = AsyncMock()
         result = await service.enrich_media(target.id)
     assert result.applied == {}
@@ -414,7 +414,7 @@ async def test_library_enrichment_excludes_library_match_candidates(fake_db, use
     service._embeddings.backfill_library_embeddings = AsyncMock(return_value=0)
     service._embedding_repo.get_by_media_id = AsyncMock(side_effect=[SimpleNamespace(embedding=[0.1, 0.2])])
     service._embedding_repo.nearest_neighbors = AsyncMock(return_value=[MediaNeighbor(media_id=candidate.id, similarity=0.96)])
-    with patch('backend.app.services.library_classification.MediaEntityRepository') as entity_repo_cls:
+    with patch('backend.app.services.library_classification.service.MediaEntityRepository') as entity_repo_cls:
         entity_repo_cls.return_value.add_media_entities = AsyncMock()
         result = await service.enrich_media(target.id)
     assert result.applied == {}
@@ -435,7 +435,7 @@ async def test_library_enrichment_auto_applies_strong_neighbor_consensus(fake_db
     service._embeddings.backfill_library_embeddings = AsyncMock(return_value=0)
     service._embedding_repo.get_by_media_id = AsyncMock(return_value=SimpleNamespace(embedding=[0.1, 0.2]))
     service._embedding_repo.nearest_neighbors = AsyncMock(return_value=[MediaNeighbor(media_id=saber_manual.id, similarity=0.93), MediaNeighbor(media_id=saber_tagger.id, similarity=0.91)])
-    with patch('backend.app.services.library_classification.MediaEntityRepository') as entity_repo_cls:
+    with patch('backend.app.services.library_classification.service.MediaEntityRepository') as entity_repo_cls:
         entity_repo_cls.return_value.add_media_entities = AsyncMock()
         result = await service.enrich_media(target.id)
     assert result.applied == {}
@@ -456,7 +456,7 @@ async def test_library_enrichment_apply_false_keeps_suggestions_read_only(fake_d
     service._embeddings.backfill_library_embeddings = AsyncMock(return_value=0)
     service._embedding_repo.get_by_media_id = AsyncMock(return_value=SimpleNamespace(embedding=[0.1, 0.2]))
     service._embedding_repo.nearest_neighbors = AsyncMock(return_value=[MediaNeighbor(media_id=candidate.id, similarity=0.97)])
-    with patch('backend.app.services.library_classification.MediaEntityRepository') as entity_repo_cls:
+    with patch('backend.app.services.library_classification.service.MediaEntityRepository') as entity_repo_cls:
         entity_repo_cls.return_value.add_media_entities = AsyncMock()
         result = await service.enrich_media(target.id, apply=False)
     assert result.applied == {}
@@ -476,7 +476,7 @@ async def test_library_enrichment_does_not_override_existing_entities(fake_db, u
     service._embeddings.backfill_library_embeddings = AsyncMock()
     service._embedding_repo.get_by_media_id = AsyncMock()
     service._embedding_repo.nearest_neighbors = AsyncMock()
-    with patch('backend.app.services.library_classification.MediaEntityRepository') as entity_repo_cls:
+    with patch('backend.app.services.library_classification.service.MediaEntityRepository') as entity_repo_cls:
         entity_repo_cls.return_value.add_media_entities = AsyncMock()
         result = await service.enrich_media(target.id)
     assert result.applied == {}
