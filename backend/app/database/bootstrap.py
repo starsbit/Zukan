@@ -4,17 +4,42 @@ import time
 from pathlib import Path
 from alembic import command
 from alembic.config import Config
+from sqlalchemy import text
 from sqlalchemy.engine.url import make_url
+from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.pool import NullPool
 from backend.app.config import settings
 
 logger = logging.getLogger("backend.app.database.bootstrap")
+MIGRATION_ADVISORY_LOCK_ID = 1515544914
 
 
 async def init_db():
     """Run schema migrations to the latest Alembic revision."""
     started_at = time.perf_counter()
     logger.info("Database migration bootstrap started")
-    await asyncio.to_thread(_upgrade_to_head)
+    parsed_url = make_url(settings.database_url)
+    if parsed_url.get_backend_name() == "postgresql":
+        lock_engine = create_async_engine(settings.database_url, poolclass=NullPool)
+        try:
+            async with lock_engine.connect() as conn:
+                await conn.execute(
+                    text("SELECT pg_advisory_lock(:lock_id)"),
+                    {"lock_id": MIGRATION_ADVISORY_LOCK_ID},
+                )
+                await conn.commit()
+                try:
+                    await asyncio.to_thread(_upgrade_to_head)
+                finally:
+                    await conn.execute(
+                        text("SELECT pg_advisory_unlock(:lock_id)"),
+                        {"lock_id": MIGRATION_ADVISORY_LOCK_ID},
+                    )
+                    await conn.commit()
+        finally:
+            await lock_engine.dispose()
+    else:
+        await asyncio.to_thread(_upgrade_to_head)
     logger.info(
         "Database migration bootstrap finished in %.2fs",
         time.perf_counter() - started_at,

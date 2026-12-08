@@ -21,9 +21,17 @@ from backend.app.storage.scanner import (
     KnownAsset, IngestCandidate, ingest_candidates, scan_files, discover_paths as walk_library,
 )
 from backend.app.database import AsyncSessionLocal, engine
+from backend.app.models.background_jobs import BackgroundJobType
 from backend.app.models.embeddings import MediaEmbedding
 from backend.app.models.library_storage import LibraryStorage, StorageMigration
 from backend.app.models.media import Media, ProcessingStatus, TaggingStatus
+from backend.app.repositories.background_jobs import BackgroundJobRepository
+from backend.app.services.background_jobs import JOBS_CHANNEL, enqueue_job
+from backend.app.services.events import (
+    EVENT_MEDIA_UPDATED,
+    EVENT_STORAGE_UPDATED,
+    publish_event,
+)
 from backend.app.services.storage_gate import storage_gate
 from backend.app.utils.library_paths import (
     contained_path,
@@ -39,6 +47,11 @@ logger = logging.getLogger(__name__)
 PATH_FIELDS = ("filepath", "thumbnail_path", "poster_path", "preview_path")
 REJECTED_DIR = "rejected"
 INGEST_SETTLE_SECONDS = 10
+STORAGE_JOB_TYPES = (
+    BackgroundJobType.SCAN_LIBRARY,
+    BackgroundJobType.INGEST_LIBRARY,
+    BackgroundJobType.STORAGE_MIGRATION,
+)
 job_tasks: set[asyncio.Task] = set()
 scan_lock = asyncio.Lock()
 control_lock = asyncio.Lock()
@@ -109,6 +122,9 @@ async def restore_version_trigger(db, paused):
 
 async def initialize_library():
     async with AsyncSessionLocal() as db:
+        bind = db.get_bind() if hasattr(db, "get_bind") else None
+        if bind is not None and bind.dialect.name == "postgresql":
+            await db.execute(text("SELECT pg_advisory_xact_lock(1515544913)"))
         config = await db.get(LibraryStorage, 1)
         if config is None and settings.demo_mode:
             raise RuntimeError("Demo mode requires a database cloned from an initialized Zukan instance")
@@ -129,6 +145,64 @@ async def initialize_library():
             await db.commit()
         apply_config(config)
         storage_gate.available = await run_storage_io(storage_available)
+
+
+async def reload_storage_config() -> None:
+    async with AsyncSessionLocal() as db:
+        config = await db.get(LibraryStorage, 1)
+        if config is not None:
+            apply_config(config)
+
+
+async def has_active_storage_jobs(db) -> bool:
+    return await BackgroundJobRepository(db).has_active_jobs(STORAGE_JOB_TYPES)
+
+
+async def _latest_migration_status(db) -> str | None:
+    latest = await db.scalar(
+        select(StorageMigration).order_by(StorageMigration.created_at.desc()).limit(1)
+    )
+    return latest.state if isinstance(latest, StorageMigration) else None
+
+
+async def publish_storage_updated(
+    db,
+    *,
+    scanning: bool,
+    available: bool | None = None,
+    migration_status: str | None = None,
+) -> None:
+    await publish_event(
+        db,
+        EVENT_STORAGE_UPDATED,
+        {
+            "scanning": scanning,
+            "available": storage_gate.available if available is None else available,
+            "migration_status": migration_status,
+        },
+    )
+
+
+async def sync_storage_state_from_event(data: dict) -> None:
+    if "available" in data:
+        next_available = bool(data["available"])
+        if storage_gate.available != next_available:
+            storage_gate.invalidate_availability_cache()
+        storage_gate.available = next_available
+    migration_status = data.get("migration_status")
+    if migration_status in ("copying", "verifying", "cleanup"):
+        async with storage_gate.condition:
+            storage_gate.pending = True
+            storage_gate.paused = True
+            storage_gate.invalidate_availability_cache()
+            storage_gate.condition.notify_all()
+    elif migration_status in (None, "complete", "failed", "cleanup_pending"):
+        async with storage_gate.condition:
+            storage_gate.pending = False
+            storage_gate.paused = False
+            storage_gate.invalidate_availability_cache()
+            storage_gate.condition.notify_all()
+    await reload_storage_config()
 
 
 def ensure_marker(root: Path, identity: str | None = None) -> str:
@@ -160,7 +234,7 @@ async def get_storage_status(db):
         "available": available,
         "availability_error": availability_error,
         "mount_path": str(settings.library_mount_path) if settings.library_mount_path else None,
-        "scanning": scan_lock.locked(),
+        "scanning": scan_lock.locked() or await has_active_storage_jobs(db),
         "last_scan": config.last_scan,
         "last_ingest": config.last_ingest,
         "migration": job_status(latest) if latest else None,
@@ -198,7 +272,11 @@ async def update_storage_settings(db, changes):
     if storage_gate.paused:
         raise ValueError("Wait for migration to finish")
     async with control_lock, storage_gate.operation(require_available=False):
-        if storage_gate.migration_lock.locked() or scan_lock.locked():
+        if (
+            storage_gate.migration_lock.locked()
+            or scan_lock.locked()
+            or await has_active_storage_jobs(db)
+        ):
             raise ValueError("Wait for the current storage operation to finish")
         config = await db.get(LibraryStorage, 1)
         generated = changes.get("generated_dir")
@@ -215,6 +293,14 @@ async def update_storage_settings(db, changes):
                 raise ValueError("The ingest folder must not contain files already in the library")
         for key, value in changes.items():
             setattr(config, key, value)
+        await BackgroundJobRepository(db).notify_channel(
+            JOBS_CHANNEL, "reload_storage_config"
+        )
+        await publish_storage_updated(
+            db,
+            scanning=False,
+            migration_status=await _latest_migration_status(db),
+        )
         await db.commit()
         apply_config(config)
     return await get_storage_status(db)
@@ -289,7 +375,12 @@ async def start_migration(db, destination):
 
 
 async def _start_migration(db, destination):
-    if storage_gate.migration_lock.locked() or scan_lock.locked() or job_tasks:
+    if (
+        storage_gate.migration_lock.locked()
+        or scan_lock.locked()
+        or job_tasks
+        or await has_active_storage_jobs(db)
+    ):
         raise ValueError('A storage operation is already running')
     unfinished = await db.scalar(select(StorageMigration).where(StorageMigration.state != 'complete').limit(1))
     if unfinished:
@@ -306,9 +397,96 @@ async def _start_migration(db, destination):
                                destination_root=str(target), destination_identity=identity,
                                state='copying', source_identity=settings.library_root_identity, manifest=manifest)
         db.add(job)
-        await db.commit()
-        spawn_job(job.id)
+        await db.flush()
+        previous_pending = storage_gate.pending
+        previous_paused = storage_gate.paused
+        storage_gate.pending = True
+        storage_gate.paused = True
+        try:
+            await enqueue_job(
+                db,
+                BackgroundJobType.STORAGE_MIGRATION,
+                payload={"migration_id": job.id},
+                dedupe_key=f"storage_migration:{job.id}",
+                priority=20,
+                max_attempts=1,
+            )
+            await publish_storage_updated(db, scanning=True, migration_status=job.state)
+            await db.commit()
+        except BaseException:
+            storage_gate.pending = previous_pending
+            storage_gate.paused = previous_paused
+            async with storage_gate.condition:
+                storage_gate.invalidate_availability_cache()
+                storage_gate.condition.notify_all()
+            raise
     return job_status(job)
+
+
+async def resume_migration_job(db, job: StorageMigration):
+    if job_tasks or scan_lock.locked() or await has_active_storage_jobs(db):
+        raise ValueError('A storage operation is already running')
+    if job.state != 'complete':
+        previous_pending = storage_gate.pending
+        previous_paused = storage_gate.paused
+        async with storage_gate.condition:
+            storage_gate.pending = True
+            storage_gate.paused = True
+            storage_gate.invalidate_availability_cache()
+            storage_gate.condition.notify_all()
+        try:
+            await enqueue_job(
+                db,
+                BackgroundJobType.STORAGE_MIGRATION,
+                payload={"migration_id": job.id},
+                dedupe_key=f"storage_migration:{job.id}",
+                priority=20,
+                max_attempts=1,
+            )
+            await publish_storage_updated(db, scanning=True, migration_status=job.state)
+            await db.commit()
+        except BaseException:
+            async with storage_gate.condition:
+                storage_gate.pending = previous_pending
+                storage_gate.paused = previous_paused
+                storage_gate.invalidate_availability_cache()
+                storage_gate.condition.notify_all()
+            raise
+    return job_status(job)
+
+
+async def enqueue_scan_library(db) -> dict[str, str]:
+    if storage_gate.paused or scan_lock.locked() or await has_active_storage_jobs(db):
+        raise ValueError("A scan or migration is already running")
+    await enqueue_job(
+        db,
+        BackgroundJobType.SCAN_LIBRARY,
+        dedupe_key="scan_library",
+        priority=15,
+        max_attempts=1,
+    )
+    await publish_storage_updated(
+        db, scanning=True, migration_status=await _latest_migration_status(db)
+    )
+    await db.commit()
+    return {"status": "queued"}
+
+
+async def enqueue_ingest_library(db) -> dict[str, str]:
+    if storage_gate.paused or scan_lock.locked() or await has_active_storage_jobs(db):
+        raise ValueError("A scan or migration is already running")
+    await enqueue_job(
+        db,
+        BackgroundJobType.INGEST_LIBRARY,
+        dedupe_key="ingest_library",
+        priority=15,
+        max_attempts=1,
+    )
+    await publish_storage_updated(
+        db, scanning=True, migration_status=await _latest_migration_status(db)
+    )
+    await db.commit()
+    return {"status": "queued"}
 
 
 def spawn_job(job_id):
@@ -375,11 +553,13 @@ async def run_migration(job_id):
                     # Resuming cleanup rechecks the destination before removing
                     # more sources. Publish its active state immediately.
                     job.state = 'cleanup'
+                    await publish_storage_updated(db, scanning=True, migration_status=job.state)
                     await db.commit()
                 if not switched:
                     if not await run_storage_io(storage_available, source, config.root_identity):
                         raise ValueError('Source library is unavailable')
                     job.state = 'copying'
+                    await publish_storage_updated(db, scanning=True, migration_status=job.state)
                     await db.commit()
                     checkpoint = time.monotonic()
                     for entry in manifest:
@@ -410,6 +590,7 @@ async def run_migration(job_id):
                         config.root_identity = job.destination_identity
                         job.state = 'cleanup'
                         await restore_version_trigger(db, paused)
+                        await publish_storage_updated(db, scanning=True, migration_status=job.state)
                         await db.commit()
                         apply_config(config)
                         switched = True
@@ -439,6 +620,7 @@ async def run_migration(job_id):
                         await save_manifest(db, job, manifest)
                         checkpoint = time.monotonic()
                 job.state = 'complete'
+                await publish_storage_updated(db, scanning=False, migration_status=job.state)
                 await save_manifest(db, job, manifest)
             except Exception as exc:
                 await db.rollback()
@@ -448,14 +630,33 @@ async def run_migration(job_id):
                 job.manifest = [dict(entry) for entry in manifest]
                 job.state = 'cleanup_pending' if switched else 'failed'
                 job.error = str(exc)
+                await publish_storage_updated(db, scanning=False, migration_status=job.state)
                 await db.commit()
                 logger.exception('Storage migration %s paused', job_id)
 
 
 async def resume_migrations():
     async with AsyncSessionLocal() as db:
-        for job in (await db.scalars(select(StorageMigration).where(StorageMigration.state.in_(('copying', 'verifying', 'cleanup'))))).all():
-            spawn_job(job.id)
+        jobs = (
+            await db.scalars(
+                select(StorageMigration).where(
+                    StorageMigration.state.in_(('copying', 'verifying', 'cleanup'))
+                )
+            )
+        ).all()
+        for job in jobs:
+            await enqueue_job(
+                db,
+                BackgroundJobType.STORAGE_MIGRATION,
+                payload={"migration_id": job.id},
+                dedupe_key=f"storage_migration:{job.id}",
+                priority=20,
+                max_attempts=1,
+            )
+        if jobs:
+            storage_gate.pending = True
+            storage_gate.paused = True
+            await db.commit()
 
 
 def discover_paths(root: Path):
@@ -497,7 +698,7 @@ async def build_media(
     )
 
 
-async def scan_library(queue, *, verify_contents: bool = True):
+async def scan_library(queue=None, *, verify_contents: bool = True):
     if scan_lock.locked() or storage_gate.paused:
         raise ValueError("A scan or migration is already running")
     async with scan_lock, storage_gate.operation():
@@ -587,14 +788,34 @@ async def scan_library(queue, *, verify_contents: bool = True):
             if not await run_storage_io(storage_available):
                 raise ValueError("NAS disconnected during scan; changes discarded")
             config.last_scan = result
-            await db.commit()
+            await db.flush()
             for media_id in queued:
-                await queue.put(media_id)
+                await enqueue_job(
+                    db,
+                    BackgroundJobType.TAG_MEDIA,
+                    entity_id=media_id,
+                    dedupe_key=f"tag_media:{media_id}",
+                    priority=10,
+                )
+            await publish_storage_updated(
+                db,
+                scanning=False,
+                available=True,
+                migration_status=await _latest_migration_status(db),
+            )
+            await db.commit()
+            if queue is not None:
+                for media_id in queued:
+                    await queue.put(media_id)
             return result
 
 
-async def accept_changed_file(db, media_id, queue):
-    if storage_gate.paused or scan_lock.locked():
+async def accept_changed_file(db, media_id, queue=None):
+    if (
+        storage_gate.paused
+        or scan_lock.locked()
+        or await has_active_storage_jobs(db)
+    ):
         raise ValueError("Wait for the current storage operation to finish")
     async with scan_lock, storage_gate.operation():
         media = await db.get(Media, media_id)
@@ -650,8 +871,25 @@ async def accept_changed_file(db, media_id, queue):
         if embedding:
             await db.delete(embedding)
         media.version += 1
+        await enqueue_job(
+            db,
+            BackgroundJobType.TAG_MEDIA,
+            entity_id=media.id,
+            dedupe_key=f"tag_media:{media.id}",
+            priority=10,
+        )
+        await publish_event(
+            db,
+            EVENT_MEDIA_UPDATED,
+            {
+                "media_id": str(media.id),
+                "tagging_status": TaggingStatus.PENDING.value,
+                "version": media.version,
+            },
+        )
         await db.commit()
-        await queue.put(media.id)
+        if queue is not None:
+            await queue.put(media.id)
 
 
 def reject_ingest_file(filesystem, ingest_dir: str, path: Path) -> str:
@@ -677,7 +915,7 @@ def move_into_library(filesystem, item: IngestCandidate, relative: str):
         stream.read(1)
 
 
-async def ingest_library(queue):
+async def ingest_library(queue=None):
     if scan_lock.locked() or storage_gate.paused:
         raise ValueError("A scan or migration is already running")
     async with scan_lock, storage_gate.operation():
@@ -700,6 +938,13 @@ async def ingest_library(queue):
                 "errors": [],
             }
             if not candidates:
+                await publish_storage_updated(
+                    db,
+                    scanning=False,
+                    available=True,
+                    migration_status=await _latest_migration_status(db),
+                )
+                await db.commit()
                 return result
             imported_hashes = set()
             queued = []
@@ -738,20 +983,46 @@ async def ingest_library(queue):
                     result["errors"].append(f"{name}: {exc}")
             config = await db.get(LibraryStorage, 1)
             config.last_ingest = result
-            await db.commit()
             for media_id in queued:
-                await queue.put(media_id)
+                await enqueue_job(
+                    db,
+                    BackgroundJobType.TAG_MEDIA,
+                    entity_id=media_id,
+                    dedupe_key=f"tag_media:{media_id}",
+                    priority=10,
+                )
+            await publish_storage_updated(
+                db,
+                scanning=False,
+                available=True,
+                migration_status=await _latest_migration_status(db),
+            )
+            await db.commit()
+            if queue is not None:
+                for media_id in queued:
+                    await queue.put(media_id)
             return result
 
 
-async def library_worker(queue):
+async def library_worker(queue=None):
     last_ingest = 0.0
     while True:
         try:
-            storage_gate.available = await run_storage_io(storage_available)
+            previous_available = storage_gate.available
+            current_available = await run_storage_io(storage_available)
+            storage_gate.available = current_available
             async with AsyncSessionLocal() as db:
                 config = await db.get(LibraryStorage, 1)
                 interval = config.ingest_interval_seconds
+                if current_available != previous_available:
+                    await publish_storage_updated(
+                        db,
+                        scanning=scan_lock.locked()
+                        or await has_active_storage_jobs(db),
+                        available=current_available,
+                        migration_status=await _latest_migration_status(db),
+                    )
+                    await db.commit()
             now = asyncio.get_running_loop().time()
             if (
                 storage_gate.available
@@ -761,8 +1032,26 @@ async def library_worker(queue):
                 and not storage_gate.paused
                 and not scan_lock.locked()
             ):
-                last_ingest = now
-                await ingest_library(queue)
+                async with AsyncSessionLocal() as db:
+                    if not storage_gate.paused and not await has_active_storage_jobs(
+                        db
+                    ):
+                        last_ingest = now
+                        enqueued = await enqueue_job(
+                            db,
+                            BackgroundJobType.INGEST_LIBRARY,
+                            dedupe_key="ingest_library",
+                            priority=15,
+                            max_attempts=1,
+                        )
+                        if enqueued is not None:
+                            await publish_storage_updated(
+                                db,
+                                scanning=True,
+                                available=current_available,
+                                migration_status=await _latest_migration_status(db),
+                            )
+                        await db.commit()
         except Exception:
             logger.exception("Library ingest failed; metadata retained")
         await asyncio.sleep(10)

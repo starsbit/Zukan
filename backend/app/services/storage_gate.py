@@ -178,6 +178,7 @@ class StorageMiddleware:
             scope["type"] != "http"
             or not path.startswith("/api/")
             or "/admin/storage" in path
+            or path == "/api/v1/events"
         ):
             return await self.app(scope, receive, send)
         writer = scope.get("method") not in (

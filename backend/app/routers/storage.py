@@ -15,20 +15,23 @@ from backend.app.services import storage_maintenance
 router = APIRouter(
     prefix="/admin/storage", tags=["admin"], dependencies=[Depends(admin_user)]
 )
-media_queue = None
 
 
-@router.get('/maintenance')
+@router.get("/maintenance")
 async def inspect_maintenance(db: AsyncSession = Depends(get_db)):
     async with service.control_lock, service.storage_gate.operation(writer=False):
         return await call(storage_maintenance.inspect(db))
 
 
-@router.post('/maintenance/cleanup')
-async def cleanup_maintenance(body: MaintenanceCleanup, db: AsyncSession = Depends(get_db)):
+@router.post("/maintenance/cleanup")
+async def cleanup_maintenance(
+    body: MaintenanceCleanup, db: AsyncSession = Depends(get_db)
+):
     if not body.confirm_permanent_deletion:
-        raise HTTPException(422, 'Permanent deletion must be acknowledged')
-    return await call(storage_maintenance.cleanup(db, body.media_ids, body.root, body.root_identity))
+        raise HTTPException(422, "Permanent deletion must be acknowledged")
+    return await call(
+        storage_maintenance.cleanup(db, body.media_ids, body.root, body.root_identity)
+    )
 
 
 async def call(awaitable):
@@ -38,7 +41,7 @@ async def call(awaitable):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.get('')
+@router.get("")
 async def get_storage(db: AsyncSession = Depends(get_db)):
     return await service.get_storage_status(db)
 
@@ -56,52 +59,48 @@ async def update_storage(
     return await call(service.update_storage_settings(db, changes))
 
 
-@router.post('/confirm')
+@router.post("/confirm")
 async def confirm(body: Destination, db: AsyncSession = Depends(get_db)):
     return await call(service.confirm_storage_folder(db, body.root))
 
 
-@router.post('/validate')
+@router.post("/validate")
 async def validate(body: Destination, db: AsyncSession = Depends(get_db)):
     return await call(service.validate_destination(db, body.root))
 
 
-@router.post('/migrations', status_code=202)
+@router.post("/migrations", status_code=202)
 async def migrate(body: Destination, db: AsyncSession = Depends(get_db)):
     return await call(service.start_migration(db, body.root))
 
 
-@router.get('/migrations/{job_id}')
+@router.get("/migrations/{job_id}")
 async def get_migration(job_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
     job = await db.get(StorageMigration, str(job_id))
     if not job:
-        raise HTTPException(404, 'Migration not found')
+        raise HTTPException(404, "Migration not found")
     return service.job_status(job)
 
 
-@router.post('/migrations/{job_id}/resume', status_code=202)
+@router.post("/migrations/{job_id}/resume", status_code=202)
 async def resume(job_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
     job = await db.get(StorageMigration, str(job_id))
     if not job:
-        raise HTTPException(404, 'Migration not found')
-    if service.job_tasks or service.scan_lock.locked():
-        raise HTTPException(409, 'A storage operation is already running')
-    if job.state != 'complete':
-        service.spawn_job(job.id)
-    return service.job_status(job)
+        raise HTTPException(404, "Migration not found")
+    return await call(service.resume_migration_job(db, job))
 
 
-@router.post('/scan')
-async def scan():
-    return await call(service.scan_library(media_queue))
+@router.post("/scan", status_code=202)
+async def scan(db: AsyncSession = Depends(get_db)):
+    return await call(service.enqueue_scan_library(db))
 
 
-@router.post('/ingest')
-async def ingest():
-    return await call(service.ingest_library(media_queue))
+@router.post("/ingest", status_code=202)
+async def ingest(db: AsyncSession = Depends(get_db)):
+    return await call(service.enqueue_ingest_library(db))
 
 
-@router.post('/conflicts/{media_id}/accept')
+@router.post("/conflicts/{media_id}/accept")
 async def accept(media_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
-    await call(service.accept_changed_file(db, media_id, media_queue))
-    return {'status': 'queued'}
+    await call(service.accept_changed_file(db, media_id))
+    return {"status": "queued"}

@@ -33,6 +33,7 @@ async def test_disconnected_mount_keeps_metadata_accessible_but_blocks_assets_an
         assert (await client.post("/api/v1/media/upload")).status_code == 503
         assert (await client.get("/api/v1/albums/test/download")).status_code == 503
         assert (await client.get("/api/v1/admin/storage")).status_code == 200
+        assert (await client.get("/api/v1/events")).status_code == 200
 
 
 @pytest.mark.asyncio

@@ -6,10 +6,12 @@ import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { MatSelectModule } from '@angular/material/select';
 import { Subscription, filter, interval } from 'rxjs';
 import { AdminTaggerStatus } from '../../models/admin';
+import { TaggerUpdatedEvent } from '../../models/events';
+import { ServerEventsService } from '../../services/server-events.service';
 import { AdminClientService } from '../../services/web/admin-client.service';
 import { extractApiError } from '../../utils/api-error.utils';
 
-const POLL_INTERVAL_MS = 3000;
+const POLL_INTERVAL_MS = 5000;
 
 @Component({
   selector: 'zukan-tagger-settings',
@@ -94,6 +96,7 @@ const POLL_INTERVAL_MS = 3000;
 })
 export class TaggerSettingsComponent {
   private readonly client = inject(AdminClientService);
+  private readonly serverEvents = inject(ServerEventsService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly status = signal<AdminTaggerStatus | null>(null);
@@ -116,15 +119,29 @@ export class TaggerSettingsComponent {
   });
 
   private pollSubscription: Subscription | null = null;
+  private submitGeneration = 0;
+  private sseUpdateReceivedForSubmit = false;
 
   constructor() {
     this.destroyRef.onDestroy(() => this.stopPolling());
     this.refresh(true);
+    this.serverEvents
+      .on<TaggerUpdatedEvent>('tagger.updated')
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((event) => this.applyTaggerEvent(event));
+    this.serverEvents.reconnected$
+      .pipe(
+        filter(() => this.loading()),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe(() => this.refresh(false));
   }
 
   apply(): void {
     const backend = this.selected();
     if (!backend) return;
+    const generation = ++this.submitGeneration;
+    this.sseUpdateReceivedForSubmit = false;
     this.submitting.set(true);
     this.error.set(null);
     this.client
@@ -133,6 +150,9 @@ export class TaggerSettingsComponent {
       .subscribe({
         next: (status) => {
           this.submitting.set(false);
+          if (generation !== this.submitGeneration || this.sseUpdateReceivedForSubmit) {
+            return;
+          }
           this.status.set(status);
           this.syncPolling();
         },
@@ -145,6 +165,32 @@ export class TaggerSettingsComponent {
 
   sizeInMb(bytes: number): number {
     return Math.round(bytes / 1_000_000);
+  }
+
+  private applyTaggerEvent(event: TaggerUpdatedEvent): void {
+    if (event.status === 'ready' || event.status === 'failed') {
+      this.sseUpdateReceivedForSubmit = true;
+    }
+    const current = this.status();
+    if (!current) {
+      this.refresh(true);
+      return;
+    }
+
+    const wasLoading = this.loading();
+    this.status.set({
+      ...current,
+      active: event.active,
+      status: event.status,
+      target: event.target,
+      error: event.error,
+      execution_provider: event.execution_provider,
+    });
+    if (wasLoading) {
+      this.selected.set(event.target ?? event.active);
+    }
+    this.error.set(null);
+    this.syncPolling();
   }
 
   private refresh(initial: boolean): void {
@@ -174,7 +220,12 @@ export class TaggerSettingsComponent {
 
     this.pollSubscription = interval(POLL_INTERVAL_MS)
       .pipe(
-        filter(() => typeof document === 'undefined' || !document.hidden),
+        filter(
+          () =>
+            this.loading() &&
+            !this.serverEvents.connected() &&
+            (typeof document === 'undefined' || !document.hidden),
+        ),
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe(() => this.refresh(false));

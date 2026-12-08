@@ -162,7 +162,11 @@ class _CancelledTask:
         return _cancelled().__await__()
 
 @pytest.mark.asyncio
-async def test_lifespan_runs_database_repair_before_background_workers():
+async def test_lifespan_runs_database_repair_before_background_workers(monkeypatch):
+    from backend.app.config import settings
+
+    monkeypatch.setattr(settings, "demo_mode", False)
+    monkeypatch.setattr(settings, "embedded_worker", True)
     calls: list[str] = []
 
     async def _record(name: str, result=0):
@@ -178,18 +182,34 @@ async def test_lifespan_runs_database_repair_before_background_workers():
     async def _ensure_admin():
         return await _record("ensure_admin", None)
 
-    async def _recover_media(queue):
-        return await _record("recover_media", 0)
+    async def _start_worker():
+        return await _record("start_worker_runtime", SimpleNamespace())
 
-    async def _recover_embeddings(queue):
-        return await _record("recover_embeddings", 0)
-
-    def _fake_create_task(coro):
-        calls.append("create_task")
-        coro.close()
-        return _CancelledTask()
-    with patch('backend.app.main.init_db', AsyncMock(side_effect=_init_db)), patch('backend.app.main.repair_database_after_migrations', AsyncMock(side_effect=_repair)), patch('backend.app.main.initialize_authentication', AsyncMock(side_effect=_ensure_admin)), patch('backend.app.main.initialize_library', AsyncMock()), patch('backend.app.main.acquire_storage_lease', AsyncMock(return_value=None)), patch('backend.app.main.release_storage_lease', AsyncMock()), patch('backend.app.main.resume_migrations', AsyncMock()), patch('backend.app.main._recover_pending_media_jobs', AsyncMock(side_effect=_recover_media)), patch('backend.app.main._recover_pending_embedding_backfill_jobs', AsyncMock(side_effect=_recover_embeddings)), patch('backend.app.main.asyncio.create_task', side_effect=_fake_create_task):
+    with (
+        patch("backend.app.services.owner_auth.validate_auth_configuration"),
+        patch("backend.app.main.init_db", AsyncMock(side_effect=_init_db)),
+        patch(
+            "backend.app.main.repair_database_after_migrations",
+            AsyncMock(side_effect=_repair),
+        ),
+        patch("backend.app.main.apply_saved_runtime_config", AsyncMock()),
+        patch(
+            "backend.app.main.initialize_authentication",
+            AsyncMock(side_effect=_ensure_admin),
+        ),
+        patch("backend.app.main.initialize_library", AsyncMock()),
+        patch("backend.app.main._sync_initial_migration_pause", AsyncMock()),
+        patch("backend.app.main.event_hub.start", AsyncMock()),
+        patch("backend.app.main.event_hub.stop", AsyncMock()),
+        patch("backend.app.main.acquire_storage_lease", AsyncMock(return_value=None)),
+        patch("backend.app.main.release_storage_lease", AsyncMock()),
+        patch(
+            "backend.app.main.start_worker_runtime",
+            AsyncMock(side_effect=_start_worker),
+        ),
+        patch("backend.app.main.stop_worker_runtime", AsyncMock()),
+    ):
         async with lifespan(SimpleNamespace()):
-            calls.append('yielded')
-    assert calls.index('init_db') < calls.index('repair') < calls.index('ensure_admin')
-    assert calls.index('repair') < calls.index('create_task')
+            calls.append("yielded")
+    assert calls.index("init_db") < calls.index("repair") < calls.index("ensure_admin")
+    assert calls.index("repair") < calls.index("start_worker_runtime")

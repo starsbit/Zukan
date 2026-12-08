@@ -1,4 +1,5 @@
 import { DemoNoticeService } from './services/demo-notice.service';
+import { ServerEventsService } from './services/server-events.service';
 import { StorageSetupService } from './services/storage-setup.service';
 import { TestBed } from '@angular/core/testing';
 import { App } from './app';
@@ -11,6 +12,7 @@ describe('App', () => {
       providers: [
         { provide: StorageSetupService, useValue: {} },
         { provide: DemoNoticeService, useValue: {} },
+        { provide: ServerEventsService, useValue: {} },
         { provide: ThemeService, useValue: { preference: () => 'system', cycle: () => {} } },
       ],
     }).compileComponents();

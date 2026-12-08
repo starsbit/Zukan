@@ -15,6 +15,7 @@ from backend.app.models import library_storage as _library_storage  # noqa: F401
 from backend.app.models import albums as _albums  # noqa: F401
 from backend.app.models import app_settings as _app_settings  # noqa: F401
 from backend.app.models import auth as _auth  # noqa: F401
+from backend.app.models import background_jobs as _background_jobs  # noqa: F401
 from backend.app.models import embeddings as _embeddings  # noqa: F401
 from backend.app.models import media as _media  # noqa: F401
 from backend.app.models import media_interactions as _media_interactions  # noqa: F401

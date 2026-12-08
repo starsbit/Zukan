@@ -15,13 +15,21 @@ from backend.app.config import settings
 from backend.app.database import get_db
 from backend.app.errors.error import AppError
 from backend.app.models.auth import AuthExchange, AuthSession, User
-from backend.app.routers.deps import MEDIA_COOKIE_NAME, oauth2_scheme
+from backend.app.routers.deps import (
+    EVENTS_COOKIE_NAME,
+    MEDIA_COOKIE_NAME,
+    oauth2_scheme,
+)
 from backend.app.schemas import RefreshTokenRequest, TokenResponse, error_responses
 from backend.app.services.auth import AuthService
 from backend.app.services.owner_auth import auth_fingerprint
 from backend.app.utils.passwords import hash_password, hash_token
 from backend.app.utils.rate_limit import rate_limit
-from backend.app.utils.tokens import create_media_token, decode_access_claims
+from backend.app.utils.tokens import (
+    create_events_token,
+    create_media_token,
+    decode_access_claims,
+)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -43,6 +51,41 @@ def _extract_access_token(tokens: TokenResponse | dict) -> str:
     )
 
 
+def _set_scoped_cookie(
+    response: Response,
+    request: Request | None,
+    *,
+    name: str,
+    token: str,
+    path: str,
+) -> None:
+    response.set_cookie(
+        name,
+        token,
+        httponly=True,
+        samesite="lax",
+        path=path,
+        max_age=settings.access_token_expire_minutes * 60,
+        secure=_is_https_request(request),
+    )
+
+
+def _clear_scoped_cookie(
+    response: Response,
+    request: Request | None,
+    *,
+    name: str,
+    path: str,
+) -> None:
+    response.delete_cookie(
+        name,
+        path=path,
+        httponly=True,
+        samesite="lax",
+        secure=_is_https_request(request),
+    )
+
+
 def media_cookie(
     response: Response,
     request: Request | None,
@@ -53,25 +96,52 @@ def media_cookie(
     if claims is None:
         return
     token = create_media_token(uuid.UUID(claims["sub"]), uuid.UUID(claims["sid"]))
-    response.set_cookie(
-        MEDIA_COOKIE_NAME,
-        token,
-        httponly=True,
-        samesite="lax",
-        path="/api/v1/media",
-        max_age=settings.access_token_expire_minutes * 60,
-        secure=_is_https_request(request),
+    _set_scoped_cookie(
+        response, request, name=MEDIA_COOKIE_NAME, token=token, path="/api/v1/media"
     )
+
+
+def events_cookie(
+    response: Response,
+    request: Request | None,
+    tokens: TokenResponse | dict,
+) -> None:
+    access_token = _extract_access_token(tokens)
+    claims = decode_access_claims(access_token)
+    if claims is None:
+        return
+    token = create_events_token(uuid.UUID(claims["sub"]), uuid.UUID(claims["sid"]))
+    _set_scoped_cookie(
+        response, request, name=EVENTS_COOKIE_NAME, token=token, path="/api/v1/events"
+    )
+
+
+def session_cookies(
+    response: Response,
+    request: Request | None,
+    tokens: TokenResponse | dict,
+) -> None:
+    docs_cookie(response, tokens)
+    media_cookie(response, request, tokens)
+    events_cookie(response, request, tokens)
 
 
 def clear_media_cookie(response: Response, request: Request | None) -> None:
-    response.delete_cookie(
-        MEDIA_COOKIE_NAME,
-        path="/api/v1/media",
-        httponly=True,
-        samesite="lax",
-        secure=_is_https_request(request),
+    _clear_scoped_cookie(
+        response, request, name=MEDIA_COOKIE_NAME, path="/api/v1/media"
     )
+
+
+def clear_events_cookie(response: Response, request: Request | None) -> None:
+    _clear_scoped_cookie(
+        response, request, name=EVENTS_COOKIE_NAME, path="/api/v1/events"
+    )
+
+
+def clear_session_cookies(response: Response, request: Request | None) -> None:
+    response.delete_cookie("zukan_docs")
+    clear_media_cookie(response, request)
+    clear_events_cookie(response, request)
 
 
 @router.post(
@@ -127,8 +197,7 @@ async def login(
     tokens = await AuthService(db).login_user(
         form_data.username, form_data.password, remember_me
     )
-    docs_cookie(response, tokens)
-    media_cookie(response, request, tokens)
+    session_cookies(response, request, tokens)
     return tokens
 
 
@@ -169,8 +238,7 @@ async def refresh(
     request: Request = None,
 ):
     tokens = await AuthService(db).refresh_access_token(body.refresh_token)
-    docs_cookie(response, tokens)
-    media_cookie(response, request, tokens)
+    session_cookies(response, request, tokens)
     return tokens
 
 
@@ -191,8 +259,7 @@ async def logout(
     request: Request = None,
 ):
     await AuthService(db).revoke_refresh_token(body.refresh_token)
-    response.delete_cookie("zukan_docs")
-    clear_media_cookie(response, request)
+    clear_session_cookies(response, request)
 
 
 @router.post(
@@ -230,14 +297,19 @@ async def create_media_session(
             status_code=401, code="not_authenticated", detail="Not authenticated"
         )
     max_age = settings.access_token_expire_minutes * 60
-    response.set_cookie(
-        MEDIA_COOKIE_NAME,
-        create_media_token(user.id, session.id),
-        httponly=True,
-        samesite="lax",
+    _set_scoped_cookie(
+        response,
+        request,
+        name=MEDIA_COOKIE_NAME,
+        token=create_media_token(user.id, session.id),
         path="/api/v1/media",
-        max_age=max_age,
-        secure=_is_https_request(request),
+    )
+    _set_scoped_cookie(
+        response,
+        request,
+        name=EVENTS_COOKIE_NAME,
+        token=create_events_token(user.id, session.id),
+        path="/api/v1/events",
     )
     response.headers["Cache-Control"] = "no-store"
     return {"expires_in": max_age}
@@ -336,8 +408,7 @@ async def demo_login(
     if user is None:
         raise AppError(status_code=503, code="demo_not_ready", detail="Demo library is not set up")
     tokens = await AuthService(db).issue_session(user)
-    docs_cookie(response, tokens)
-    media_cookie(response, request, tokens)
+    session_cookies(response, request, tokens)
     return tokens
 
 
@@ -375,8 +446,7 @@ async def setup(
     db.add(user)
     await db.flush()
     tokens = await AuthService(db).issue_session(user)
-    docs_cookie(response, tokens)
-    media_cookie(response, request, tokens)
+    session_cookies(response, request, tokens)
     return tokens
 
 
@@ -466,7 +536,6 @@ async def exchange(
     await db.delete(record)
     tokens = await AuthService(db).issue_session(user)
     response.delete_cookie("zukan_oidc_browser", path="/api/v1/auth")
-    docs_cookie(response, tokens)
-    media_cookie(response, request, tokens)
+    session_cookies(response, request, tokens)
     response.headers["Cache-Control"] = "no-store"
     return tokens

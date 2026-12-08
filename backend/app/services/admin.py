@@ -13,6 +13,7 @@ from backend.app.errors.auth import user_not_found
 from backend.app.errors.error import AppError
 from backend.app.ml.embedding import EMBEDDING_MODEL_VERSION
 from backend.app.models.auth import User
+from backend.app.models.background_jobs import BackgroundJobType
 from backend.app.models.embeddings import MediaEmbedding
 from backend.app.models.library_classification import (
     LibraryClassificationFeedback,
@@ -35,9 +36,13 @@ from backend.app.schemas import (
     AdminLibraryClassificationSourceMetricsRead,
     AdminStatsResponse,
 )
-from backend.app.services.embedding_backfill import get_embedding_backfill_queue
+from backend.app.services.background_jobs import enqueue_job
 from backend.app.services.embeddings import MediaEmbeddingService
-from backend.app.services.media import get_tag_queue
+from backend.app.services.events import (
+    EVENT_BACKFILL_UPDATED,
+    EVENT_MEDIA_UPDATED,
+    publish_event,
+)
 
 logger = logging.getLogger("backend.app.admin")
 
@@ -60,11 +65,26 @@ class AdminService:
         media_items = await MediaRepository(self._db).get_active_media()
         for media in media_items:
             media.tagging_status = "pending"
+        if isinstance(self._db, AsyncSession) and media_items:
+            await self._db.flush()
+        for media in media_items:
+            await enqueue_job(
+                self._db,
+                BackgroundJobType.TAG_MEDIA,
+                entity_id=media.id,
+                dedupe_key=f"tag_media:{media.id}",
+                priority=10,
+            )
+            await publish_event(
+                self._db,
+                EVENT_MEDIA_UPDATED,
+                {
+                    "media_id": str(media.id),
+                    "tagging_status": "pending",
+                    "version": getattr(media, "version", 1),
+                },
+            )
         await self._db.commit()
-        queue = get_tag_queue()
-        if queue:
-            for media in media_items:
-                await queue.put(media.id)
         return len(media_items)
 
     async def start_embedding_backfill(self) -> AdminEmbeddingBackfillResponse:
@@ -141,11 +161,27 @@ class AdminService:
             self._db.add(item)
             items.append(item)
         await self._db.flush()
+        for item in items:
+            await enqueue_job(
+                self._db,
+                BackgroundJobType.EMBEDDING_BACKFILL,
+                entity_id=item.id,
+                dedupe_key=f"embedding_backfill:{item.id}",
+                priority=-1,
+            )
+        await publish_event(
+            self._db,
+            EVENT_BACKFILL_UPDATED,
+            {
+                "batch_id": str(batch.id),
+                "status": batch.status.value
+                if hasattr(batch.status, "value")
+                else str(batch.status),
+                "processed": 0,
+                "total": len(items),
+            },
+        )
         await self._db.commit()
-        queue = get_embedding_backfill_queue()
-        if queue is not None:
-            for item in items:
-                await queue.put(item.id)
         logger.info(
             "Queued embedding backfill user_id=%s batch_id=%s queued=%s already_current=%s",
             None,
@@ -212,7 +248,9 @@ class AdminService:
         item.step = ProcessingStep.embedding
         item.progress_percent = 10
         item.error = None
-        await self._refresh_batch_counts(batch_id)
+        batch = await self._refresh_batch_counts(batch_id)
+        if batch is not None:
+            await self._publish_backfill_event(batch)
         await self._db.commit()
 
         item = await self._load_embedding_backfill_item(item_id)
@@ -236,14 +274,18 @@ class AdminService:
                 item.status = ItemStatus.pending
                 item.error = None
                 item.progress_percent = 0
-                await self._refresh_batch_counts(batch_id)
+                batch = await self._refresh_batch_counts(batch_id)
+                if batch is not None:
+                    await self._publish_backfill_event(batch)
                 await self._db.commit()
                 raise
             item.status = ItemStatus.failed
             item.progress_percent = 100
             item.error = str(exc)[:1024]
             logger.warning("Embedding backfill item failed item_id=%s error=%s", item_id, exc)
-        await self._refresh_batch_counts(batch_id)
+        batch = await self._refresh_batch_counts(batch_id)
+        if batch is not None:
+            await self._publish_backfill_event(batch)
         await self._db.commit()
 
     async def get_library_classification_metrics(
@@ -318,10 +360,27 @@ class AdminService:
             )
         ).scalar_one_or_none()
 
-    async def _refresh_batch_counts(self, batch_id: uuid.UUID) -> None:
+    async def _publish_backfill_event(self, batch: ImportBatch) -> None:
+        status_value = (
+            batch.status.value
+            if hasattr(batch.status, "value")
+            else str(batch.status)
+        )
+        await publish_event(
+            self._db,
+            EVENT_BACKFILL_UPDATED,
+            {
+                "batch_id": str(batch.id),
+                "status": status_value,
+                "processed": batch.done_items + batch.failed_items,
+                "total": batch.total_items,
+            },
+        )
+
+    async def _refresh_batch_counts(self, batch_id: uuid.UUID) -> ImportBatch | None:
         batch = await self._db.get(ImportBatch, batch_id)
         if batch is None:
-            return
+            return None
         statuses = (
             await self._db.execute(
                 select(ImportBatchItem.status).where(ImportBatchItem.batch_id == batch_id)
@@ -336,7 +395,7 @@ class AdminService:
         if batch.queued_items or batch.processing_items:
             batch.status = BatchStatus.running
             batch.finished_at = None
-            return
+            return batch
         if batch.failed_items == batch.total_items and batch.total_items > 0:
             batch.status = BatchStatus.failed
         elif batch.failed_items > 0:
@@ -344,6 +403,7 @@ class AdminService:
         else:
             batch.status = BatchStatus.done
         batch.finished_at = datetime.now(timezone.utc)
+        return batch
 
 
 def _empty_feedback_counts() -> dict[str, int]:

@@ -1,7 +1,11 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { Subject, filter, map } from 'rxjs';
 import { describe, it, expect, afterEach, vi } from 'vitest';
+import { ServerEvent, ServerEventType } from '../../models/events';
+import { ServerEventsService } from '../../services/server-events.service';
 import { StoragePanelComponent } from './storage-panel.component';
 import { API_BASE_URL } from '../../services/web/api.config';
 
@@ -78,11 +82,72 @@ describe('StoragePanelComponent', () => {
     const hiddenSpy = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
 
     const fixture = create();
-    await vi.advanceTimersByTimeAsync(10000);
+    await vi.advanceTimersByTimeAsync(15_000);
     http.expectNone('/api/v1/admin/storage');
 
     hiddenSpy.mockReturnValue(false);
-    await vi.advanceTimersByTimeAsync(5000);
+    await vi.advanceTimersByTimeAsync(15_000);
+    http.expectOne('/api/v1/admin/storage').flush(status);
+
+    fixture.destroy();
+  });
+
+  it('refreshes on debounced storage.updated and reconnected$ events, with zero polling when connected', async () => {
+    vi.useFakeTimers();
+    const connected = signal(true);
+    const events$ = new Subject<ServerEvent>();
+    const reconnected$ = new Subject<void>();
+    const serverEvents = {
+      connected,
+      events$,
+      reconnected$,
+      on: <T>(type: ServerEventType) =>
+        events$.pipe(
+          filter((event) => event.type === type),
+          map((event) => event.data as unknown as T),
+        ),
+    };
+
+    TestBed.configureTestingModule({
+      imports: [StoragePanelComponent],
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: API_BASE_URL, useValue: '' },
+        { provide: ServerEventsService, useValue: serverEvents },
+      ],
+    });
+    http = TestBed.inject(HttpTestingController);
+    const fixture = TestBed.createComponent(StoragePanelComponent);
+    http.expectOne('/api/v1/admin/storage').flush(status);
+    fixture.detectChanges();
+
+    // No polling while SSE is connected
+    await vi.advanceTimersByTimeAsync(30_000);
+    http.expectNone('/api/v1/admin/storage');
+
+    // Burst storage.updated events coalesce within 150ms
+    events$.next({
+      type: 'storage.updated',
+      data: { scanning: true, available: true, migration_status: null },
+    });
+    events$.next({
+      type: 'storage.updated',
+      data: { scanning: false, available: true, migration_status: null },
+    });
+    await vi.advanceTimersByTimeAsync(149);
+    http.expectNone('/api/v1/admin/storage');
+
+    await vi.advanceTimersByTimeAsync(1);
+    http.expectOne('/api/v1/admin/storage').flush({ ...status, scanning: false });
+
+    // Reconnect refreshes immediately
+    reconnected$.next();
+    http.expectOne('/api/v1/admin/storage').flush(status);
+
+    // Fallback polling resumes at 15s when SSE disconnects
+    connected.set(false);
+    await vi.advanceTimersByTimeAsync(15_000);
     http.expectOne('/api/v1/admin/storage').flush(status);
 
     fixture.destroy();

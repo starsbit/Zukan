@@ -19,17 +19,22 @@ async def test_retag_media_rejects_if_already_pending(fake_db, stub_query, user)
 @pytest.mark.asyncio
 async def test_retag_media_queues_job_when_available(fake_db, stub_query, user):
     media_id = uuid.uuid4()
-    media = SimpleNamespace(id=media_id, tagging_status='done', tagging_error='old')
+    media = SimpleNamespace(id=media_id, tagging_status='done', tagging_error='old', version=2)
     stub_query.get_media_for_management.return_value = media
-    queue = AsyncMock()
     service = MediaProcessingService(fake_db, stub_query)
-    with patch('backend.app.services.media.processing.get_tag_queue', return_value=queue):
+    with (
+        patch('backend.app.services.media.processing.enqueue_job', AsyncMock()) as enqueue_mock,
+        patch('backend.app.services.media.processing.publish_event', AsyncMock()) as publish_mock,
+    ):
         queued = await service.retag_media(media_id, user)
     assert queued == 1
     assert media.tagging_status == 'pending'
     assert media.tagging_error is None
     fake_db.commit.assert_awaited_once()
-    queue.put.assert_awaited_once_with(media_id)
+    enqueue_mock.assert_awaited_once()
+    assert enqueue_mock.await_args.kwargs['entity_id'] == media_id
+    assert enqueue_mock.await_args.kwargs['dedupe_key'] == f'tag_media:{media_id}'
+    publish_mock.assert_awaited_once()
 
 @pytest.mark.asyncio
 async def test_mark_tagging_failure_handles_missing_media(fake_db, stub_query):

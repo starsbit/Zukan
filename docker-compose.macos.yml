@@ -38,6 +38,27 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://zukan:zukan@db:5432/zukan
       LOG_LEVEL: INFO
+      EMBEDDED_WORKER: ${EMBEDDED_WORKER:-false}
+    volumes:
+      - storage_data:/backend/storage
+      - ${ZUKAN_LIBRARY_HOST_PATH:-nas_library}:/library
+      - model_cache:/backend/model_cache
+    depends_on:
+      db:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      args:
+        REQUIREMENTS_FILE: requirements-cpu.txt
+    command: ["python", "-m", "backend.app.worker_main"]
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://zukan:zukan@db:5432/zukan
+      LOG_LEVEL: INFO
     volumes:
       - storage_data:/backend/storage
       - ${ZUKAN_LIBRARY_HOST_PATH:-nas_library}:/library

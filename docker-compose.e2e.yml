@@ -41,6 +41,7 @@ services:
       UPLOAD_RATE_LIMIT_WINDOW_SECONDS: 0
       ACCESS_TOKEN_EXPIRE_MINUTES: 60
       REFRESH_TOKEN_EXPIRE_DAYS: 7
+      EMBEDDED_WORKER: "true"
     volumes:
       - zukan_e2e_model_cache:/backend/model_cache
       - zukan_e2e_storage:/tmp/e2e-storage

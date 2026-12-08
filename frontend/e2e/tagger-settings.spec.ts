@@ -24,6 +24,7 @@ test('owner can switch tagger without starting a retag', async ({ page }) => {
   let current = status();
   let retagRequests = 0;
   let putBody: unknown = null;
+  let switched = false;
 
   await page.route('**/api/v1/admin/tagging-jobs', async (route) => {
     retagRequests += 1;
@@ -35,6 +36,7 @@ test('owner can switch tagger without starting a retag', async ({ page }) => {
       current = status({ status: 'loading', target: 'pixai_v1_336_int8' });
       await route.fulfill({ status: 202, json: current });
       current = status({ active: 'pixai_v1_336_int8' });
+      switched = true;
       return;
     }
     await route.fulfill({ json: current });
@@ -42,6 +44,22 @@ test('owner can switch tagger without starting a retag', async ({ page }) => {
 
   await resetBrowserState(page);
   await seedAuthenticatedSession(page);
+  await page.unroute('**/api/v1/events**').catch(() => undefined);
+  await page.route('**/api/v1/events**', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      body: switched
+        ? `event: tagger.updated\ndata: ${JSON.stringify({
+            active: 'pixai_v1_336_int8',
+            status: 'ready',
+            target: null,
+            error: null,
+            execution_provider: 'CPUExecutionProvider',
+          })}\n\n`
+        : ': connected\n\n',
+    });
+  });
   await page.goto('/');
   await page.getByRole('button', { name: 'Profile' }).click();
   await page.getByRole('button', { name: 'Owner preferences' }).click();
@@ -54,7 +72,9 @@ test('owner can switch tagger without starting a retag', async ({ page }) => {
   await page.getByRole('option', { name: 'PixAI v1.0 336px INT8' }).click();
   await dialog.getByRole('button', { name: 'Switch tagger' }).click();
 
-  await expect(dialog.getByText('Active: PixAI v1.0 336px INT8 (CPU)')).toBeVisible();
+  await expect(dialog.getByText('Active: PixAI v1.0 336px INT8 (CPU)')).toBeVisible({
+    timeout: 10_000,
+  });
   expect(putBody).toEqual({ backend: 'pixai_v1_336_int8' });
   expect(retagRequests).toBe(0);
 });

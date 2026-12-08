@@ -121,6 +121,15 @@ export async function seedAuthenticatedSession(
     await route.fulfill({ json: { expires_in: 900 } });
   });
 
+  await page.unroute('**/api/v1/events**').catch(() => undefined);
+  await page.route('**/api/v1/events**', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      body: ': connected\n\n',
+    });
+  });
+
   await page.unroute('**/api/v1/media/search**').catch(() => undefined);
   await page.route('**/api/v1/media/search**', async (route) => {
     await route.fulfill({

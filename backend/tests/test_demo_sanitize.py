@@ -46,6 +46,7 @@ async def test_runs_every_step_with_unsafe_media_first(monkeypatch):
         "api_keys",
         "notifications",
         "import_batches",
+        "background_jobs",
         "storage_migrations",
     ):
         assert f"DELETE FROM {table}" in joined

@@ -2,12 +2,14 @@ import { ChangeDetectionStrategy, Component, DestroyRef, inject, signal } from '
 import { DatePipe, DecimalPipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Observable, filter, interval } from 'rxjs';
+import { Observable, debounceTime, filter, interval, merge } from 'rxjs';
 import { MatButtonModule } from '@angular/material/button';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatIconModule } from '@angular/material/icon';
 import { MatInputModule } from '@angular/material/input';
 import { MatCheckboxModule } from '@angular/material/checkbox';
+import { StorageUpdatedEvent } from '../../models/events';
+import { ServerEventsService } from '../../services/server-events.service';
 import {
   StorageClientService,
   StorageMaintenanceReport,
@@ -427,6 +429,7 @@ import {
 })
 export class StoragePanelComponent {
   private readonly storageClient = inject(StorageClientService);
+  private readonly serverEvents = inject(ServerEventsService);
   private readonly destroyRef = inject(DestroyRef);
   readonly status = signal<StorageStatusResponse | null>(null);
   readonly busy = signal(false);
@@ -440,11 +443,16 @@ export class StoragePanelComponent {
 
   constructor() {
     this.refresh(true);
-    interval(5000)
-      .pipe(
-        filter(() => typeof document === 'undefined' || !document.hidden),
-        takeUntilDestroyed(this.destroyRef),
-      )
+    merge(
+      this.serverEvents.on<StorageUpdatedEvent>('storage.updated').pipe(debounceTime(150)),
+      this.serverEvents.reconnected$,
+      interval(15_000).pipe(
+        filter(
+          () => !this.serverEvents.connected() && (typeof document === 'undefined' || !document.hidden),
+        ),
+      ),
+    )
+      .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(() => this.refresh());
   }
 

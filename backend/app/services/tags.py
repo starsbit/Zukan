@@ -25,6 +25,7 @@ from backend.app.schemas import (
     TagManagementResult,
     TagRead,
 )
+from backend.app.services.events import EVENT_MEDIA_UPDATED, publish_event
 from backend.app.services.library_classification import MediaLibraryEnrichmentService
 from backend.app.utils.pagination import decode_cursor_typed, encode_cursor
 from backend.app.utils.tagging import (
@@ -287,6 +288,17 @@ class TagService:
         media.tagging_error = None
         media.tagging_started_at = datetime.now(timezone.utc)
         media.tagging_finished_at = None
+        if isinstance(self._db, AsyncSession):
+            await self._db.flush()
+        await publish_event(
+            self._db,
+            EVENT_MEDIA_UPDATED,
+            {
+                "media_id": str(media.id),
+                "tagging_status": "processing",
+                "version": getattr(media, "version", 1),
+            },
+        )
         await self._db.commit()
         logger.info("Tagging started media_id=%s media_type=%s", media.id, media_type.value)
 
@@ -430,6 +442,22 @@ class TagService:
         if fallback_entities and not await _has_character_or_series(entity_repo, media.id):
             media.tagging_status = "failed"
             media.tagging_error = "No character or series found"
+        if isinstance(self._db, AsyncSession):
+            await self._db.flush()
+        tagging_status_val = (
+            media.tagging_status.value
+            if hasattr(media.tagging_status, "value")
+            else str(media.tagging_status)
+        )
+        await publish_event(
+            self._db,
+            EVENT_MEDIA_UPDATED,
+            {
+                "media_id": str(media.id),
+                "tagging_status": tagging_status_val,
+                "version": getattr(media, "version", 1),
+            },
+        )
         await self._db.commit()
         logger.info(
             "Tagging finished media_id=%s filtered_tags=%s entities=%s is_nsfw=%s is_sensitive=%s",

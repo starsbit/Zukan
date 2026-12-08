@@ -31,6 +31,27 @@ services:
       LOG_LEVEL: INFO
       COBALT_API_URL: ${COBALT_API_URL:-}
       COBALT_API_KEY: ${COBALT_API_KEY:-}
+      EMBEDDED_WORKER: ${EMBEDDED_WORKER:-false}
+    volumes:
+      - storage_data:/backend/storage
+      - ${ZUKAN_LIBRARY_HOST_PATH:-nas_library}:/library
+      - model_cache:/backend/model_cache
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+      args:
+        REQUIREMENTS_FILE: requirements-cpu.txt
+    command: ["python", "-m", "backend.app.worker_main"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://zukan:${POSTGRES_PASSWORD}@db:5432/zukan
+      SECRET_KEY: ${SECRET_KEY}
+      LOG_LEVEL: INFO
     volumes:
       - storage_data:/backend/storage
       - ${ZUKAN_LIBRARY_HOST_PATH:-nas_library}:/library

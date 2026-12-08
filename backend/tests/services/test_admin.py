@@ -27,16 +27,20 @@ async def test_get_admin_stats_returns_repo_counts(fake_db):
 @pytest.mark.asyncio
 async def test_retag_all_media_marks_pending_and_queues(fake_db, user):
     service = AdminService(fake_db)
-    media1 = SimpleNamespace(id=uuid.uuid4(), tagging_status='done')
-    media2 = SimpleNamespace(id=uuid.uuid4(), tagging_status='failed')
-    queue = SimpleNamespace(put=AsyncMock())
-    with patch('backend.app.services.admin.MediaRepository') as media_repo_cls, patch('backend.app.services.admin.get_tag_queue', return_value=queue):
+    media1 = SimpleNamespace(id=uuid.uuid4(), tagging_status='done', version=1)
+    media2 = SimpleNamespace(id=uuid.uuid4(), tagging_status='failed', version=1)
+    with (
+        patch('backend.app.services.admin.MediaRepository') as media_repo_cls,
+        patch('backend.app.services.admin.enqueue_job', AsyncMock()) as enqueue_mock,
+        patch('backend.app.services.admin.publish_event', AsyncMock()) as publish_mock,
+    ):
         media_repo_cls.return_value.get_active_media = AsyncMock(return_value=[media1, media2])
         count = await service.retag_all_media()
     assert count == 2
     assert media1.tagging_status == 'pending'
     assert media2.tagging_status == 'pending'
-    assert queue.put.await_count == 2
+    assert enqueue_mock.await_count == 2
+    assert publish_mock.await_count == 2
 
 @pytest.mark.asyncio
 async def test_get_library_classification_metrics_summarizes_feedback(fake_db, user):

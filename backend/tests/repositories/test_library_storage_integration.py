@@ -55,7 +55,7 @@ async def test_failed_copy_resumes_without_cutover_or_losing_metadata(library, d
         return original_copy(*args)
     monkeypatch.setattr(service, 'copy_verified', interrupted_copy)
     result = await service.start_migration(db_session, str(target))
-    await asyncio.gather(*list(service.job_tasks))
+    await service.run_migration(result['id'])
     job = await db_session.get(StorageMigration, result['id'], populate_existing=True)
     assert job.state == 'failed' and settings.storage_dir == source
     assert (source / 'a.png').exists() and (source / 'b.png').exists()
@@ -81,7 +81,7 @@ async def test_cleanup_retains_source_changed_after_switch(library, db_session, 
         path.write_bytes(b'new externally edited content')
     monkeypatch.setattr(service, 'verify_runtime_assets', alter_source)
     result = await service.start_migration(db_session, str(target))
-    await asyncio.gather(*list(service.job_tasks))
+    await service.run_migration(result['id'])
     job = await db_session.get(StorageMigration, result['id'], populate_existing=True)
     assert job.state == 'cleanup_pending' and settings.storage_dir == target
     assert path.read_bytes() == b'new externally edited content'
@@ -133,7 +133,8 @@ async def test_file_routes_and_processing_after_migration(library, db_session, m
     Image.new('RGB', (20, 30), 'red').save(source / 'a.png')
     await service.scan_library(asyncio.Queue())
     record = await db_session.scalar(select(Media))
-    await service.start_migration(db_session, str(target)); await asyncio.gather(*list(service.job_tasks))
+    migration = await service.start_migration(db_session, str(target))
+    await service.run_migration(migration['id'])
     await db_session.refresh(record)
     app = FastAPI(); app.include_router(media_router.router, prefix='/api/v1')
     async def db_override():
@@ -171,7 +172,8 @@ async def test_gif_and_video_migration_with_posters(library, db_session, make_us
     records = list((await db_session.scalars(select(Media))).all())
     assert {r.media_type for r in records} == {MediaType.GIF, MediaType.VIDEO}
     assert all(r.poster_path and r.thumbnail_path and r.preview_path and r.dominant_color for r in records)
-    await service.start_migration(db_session, str(target)); await asyncio.gather(*list(service.job_tasks))
+    migration = await service.start_migration(db_session, str(target))
+    await service.run_migration(migration['id'])
     job = await db_session.scalar(select(StorageMigration))
     assert job.state == 'complete', job.error
     for record in records:
@@ -367,3 +369,41 @@ async def test_ingest_folder_cannot_overlap_cataloged_files(library, db_session)
         await service.update_storage_settings(db_session, {'ingest_dir': 'uploads/in'})
     status = await service.update_storage_settings(db_session, {'ingest_dir': 'inbox'})
     assert status['ingest_dir'] == 'inbox'
+
+
+@pytest.mark.asyncio
+async def test_maintenance_cleanup_rejects_active_storage_background_job(library, db_session):
+    from backend.app.models.background_jobs import BackgroundJobType
+    from backend.app.services import storage_maintenance as maintenance
+    from backend.app.services.background_jobs import enqueue_job
+
+    await service.initialize_library()
+    await enqueue_job(
+        db_session,
+        BackgroundJobType.SCAN_LIBRARY,
+        dedupe_key='scan_library',
+        priority=15,
+        max_attempts=1,
+    )
+    await db_session.commit()
+
+    with pytest.raises(ValueError, match='Finish storage scanning or migration before maintenance'):
+        await maintenance.cleanup(
+            db_session, [], str(library[0]), settings.library_root_identity
+        )
+
+
+@pytest.mark.asyncio
+async def test_start_migration_restores_storage_gate_on_enqueue_error(library, db_session, monkeypatch):
+    _, target = library
+    await service.initialize_library()
+
+    async def boom(*_args, **_kwargs):
+        raise RuntimeError('enqueue failed')
+
+    monkeypatch.setattr(service, 'enqueue_job', boom)
+    with pytest.raises(RuntimeError, match='enqueue failed'):
+        await service.start_migration(db_session, str(target))
+
+    assert service.storage_gate.paused is False
+    assert service.storage_gate.pending is False

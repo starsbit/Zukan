@@ -1,8 +1,10 @@
 from __future__ import annotations
 from datetime import datetime, timezone
 import uuid
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
+from backend.app.models.app_settings import AppSettings
 from backend.app.services.admin import AdminService
+from backend.app.utils.tagging import TaggerBackendName
 from backend.app.config import settings
 
 def test_admin_stats_contract(api_client, monkeypatch):
@@ -116,75 +118,116 @@ def test_admin_app_config_patch_updates_runtime_settings(api_client, monkeypatch
     monkeypatch.setattr(settings, "auth_login_rate_limit_requests", original_login_limit)
     monkeypatch.setattr(settings, "upload_rate_limit_requests", original_upload_limit)
 
-    response = api_client.patch(
-        "/api/v1/admin/app-config",
-        json={
-            "auth_login_rate_limit_requests": 0,
-            "upload_rate_limit_requests": 0,
-        },
-    )
+    with (
+        patch("backend.app.routers.admin.BackgroundJobRepository") as repo_cls,
+        patch("backend.app.routers.admin.publish_event", AsyncMock()) as publish_mock,
+    ):
+        repo_cls.return_value.notify_channel = AsyncMock()
+        response = api_client.patch(
+            "/api/v1/admin/app-config",
+            json={
+                "auth_login_rate_limit_requests": 0,
+                "upload_rate_limit_requests": 0,
+            },
+        )
 
     assert response.status_code == 200
     payload = response.json()
     assert payload["auth_login_rate_limit_requests"] == 0
     assert payload["upload_rate_limit_requests"] == 0
+    repo_cls.return_value.notify_channel.assert_awaited_once_with(
+        "zukan_jobs", "reload_app_config"
+    )
+    publish_mock.assert_awaited_once()
 
 
-def _tagger_status(**overrides):
-    return {
-        "active": "wd_v3",
-        "status": "ready",
-        "target": None,
-        "error": None,
-        "execution_provider": "CPUExecutionProvider",
-        "options": [
-            {"id": "wd_v3", "label": "WD", "description": "d", "download_size_bytes": 1},
-            {"id": "pixai_v1_336_int8", "label": "PixAI", "description": "d", "download_size_bytes": 2},
-        ],
-        **overrides,
+def _app_settings_row(**overrides) -> AppSettings:
+    defaults = {
+        "id": 1,
+        "tagger_backend": TaggerBackendName.wd_v3,
+        "tagger_active_backend": "wd_v3",
+        "tagger_status": "ready",
+        "tagger_target_backend": None,
+        "tagger_error": None,
+        "tagger_execution_provider": "CPUExecutionProvider",
     }
+    defaults.update(overrides)
+    return AppSettings(**defaults)
 
 
 def test_get_tagger_status(api_client):
-    with patch("backend.app.routers.admin.tagger") as tagger:
-        tagger.status_payload.return_value = _tagger_status()
+    row = _app_settings_row()
+    with patch(
+        "backend.app.routers.admin.get_app_settings_row",
+        AsyncMock(return_value=row),
+    ):
         response = api_client.get("/api/v1/admin/tagger")
 
     assert response.status_code == 200
     assert response.json()["active"] == "wd_v3"
-    assert [option["id"] for option in response.json()["options"]] == ["wd_v3", "pixai_v1_336_int8"]
+    assert response.json()["status"] == "ready"
+    assert [option["id"] for option in response.json()["options"]] == [
+        "wd_v3",
+        "pixai_v1_336_int8",
+    ]
 
 
 def test_put_tagger_starts_switch(api_client):
-    with patch("backend.app.routers.admin.tagger") as tagger:
-        tagger.can_switch = True
-        tagger.start_switch.return_value = True
-        tagger.status_payload.return_value = _tagger_status(status="loading", target="pixai_v1_336_int8")
-        response = api_client.put("/api/v1/admin/tagger", json={"backend": "pixai_v1_336_int8"})
+    row = _app_settings_row()
+    with (
+        patch(
+            "backend.app.routers.admin.get_or_create_app_settings",
+            AsyncMock(return_value=row),
+        ),
+        patch("backend.app.routers.admin.enqueue_job", AsyncMock()) as enqueue_mock,
+        patch("backend.app.routers.admin.publish_event", AsyncMock()) as publish_mock,
+    ):
+        response = api_client.put(
+            "/api/v1/admin/tagger", json={"backend": "pixai_v1_336_int8"}
+        )
 
     assert response.status_code == 202
+    assert response.json()["status"] == "loading"
     assert response.json()["target"] == "pixai_v1_336_int8"
-    assert tagger.start_switch.call_args.args[0] == "pixai_v1_336_int8"
+    enqueue_mock.assert_awaited_once()
+    assert enqueue_mock.await_args.kwargs["dedupe_key"] == "reload_tagger"
+    assert enqueue_mock.await_args.kwargs["payload"] == {
+        "backend": "pixai_v1_336_int8"
+    }
+    publish_mock.assert_awaited_once()
 
 
 def test_put_tagger_for_active_backend_returns_ok(api_client):
-    with patch("backend.app.routers.admin.tagger") as tagger:
-        tagger.can_switch = True
-        tagger.start_switch.return_value = False
-        tagger.status_payload.return_value = _tagger_status()
+    row = _app_settings_row()
+    with (
+        patch(
+            "backend.app.routers.admin.get_or_create_app_settings",
+            AsyncMock(return_value=row),
+        ),
+        patch("backend.app.routers.admin.enqueue_job", AsyncMock()) as enqueue_mock,
+    ):
         response = api_client.put("/api/v1/admin/tagger", json={"backend": "wd_v3"})
 
     assert response.status_code == 200
+    enqueue_mock.assert_not_awaited()
 
 
 def test_put_tagger_conflicts_while_loading(api_client):
-    with patch("backend.app.routers.admin.tagger") as tagger:
-        tagger.can_switch = False
-        response = api_client.put("/api/v1/admin/tagger", json={"backend": "pixai_v1_336_int8"})
+    row = _app_settings_row(tagger_status="loading", tagger_target_backend="pixai_v1_336_int8")
+    with (
+        patch(
+            "backend.app.routers.admin.get_or_create_app_settings",
+            AsyncMock(return_value=row),
+        ),
+        patch("backend.app.routers.admin.enqueue_job", AsyncMock()) as enqueue_mock,
+    ):
+        response = api_client.put(
+            "/api/v1/admin/tagger", json={"backend": "pixai_v1_336_int8"}
+        )
 
     assert response.status_code == 409
     assert response.json()["code"] == "tagger_switch_unavailable"
-    tagger.start_switch.assert_not_called()
+    enqueue_mock.assert_not_awaited()
 
 
 def test_put_tagger_rejects_unknown_backend(api_client):
@@ -194,12 +237,16 @@ def test_put_tagger_rejects_unknown_backend(api_client):
 
 
 def test_switching_tagger_does_not_queue_retag(api_client):
-    with patch("backend.app.routers.admin.tagger") as tagger, patch(
-        "backend.app.routers.admin.AdminService"
-    ) as admin_service:
-        tagger.can_switch = True
-        tagger.start_switch.return_value = True
-        tagger.status_payload.return_value = _tagger_status(status="loading")
+    row = _app_settings_row()
+    with (
+        patch(
+            "backend.app.routers.admin.get_or_create_app_settings",
+            AsyncMock(return_value=row),
+        ),
+        patch("backend.app.routers.admin.enqueue_job", AsyncMock()),
+        patch("backend.app.routers.admin.publish_event", AsyncMock()),
+        patch("backend.app.routers.admin.AdminService") as admin_service,
+    ):
         api_client.put("/api/v1/admin/tagger", json={"backend": "pixai_v1_336_int8"})
 
     admin_service.assert_not_called()

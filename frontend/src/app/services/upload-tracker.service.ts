@@ -1,4 +1,4 @@
-import { inject, Injectable, OnDestroy, computed, signal } from '@angular/core';
+import { effect, inject, Injectable, OnDestroy, computed, signal } from '@angular/core';
 import {
   EMPTY,
   Subject,
@@ -10,6 +10,7 @@ import {
   reduce,
   tap,
 } from 'rxjs';
+import { BatchUpdatedEvent, MediaUpdatedEvent } from '../models/events';
 import { MediaRead, TaggingStatus } from '../models/media';
 import {
   ImportBatchItemListResponse,
@@ -33,6 +34,7 @@ import {
 import { BatchUploadResponse } from '../models/uploads';
 import { GalleryStore } from './gallery.store';
 import { MediaService } from './media.service';
+import { ServerEventsService } from './server-events.service';
 import { BatchesClientService } from './web/batches-client.service';
 import {
   applyReviewEntityUpdateToItems,
@@ -40,7 +42,8 @@ import {
   type ReviewEntityUpdate,
 } from '../utils/review-items.utils';
 
-const DEFAULT_POLL_AFTER_SECONDS = 3;
+const EVENT_DEBOUNCE_MS = 150;
+const FALLBACK_POLL_INTERVAL_MS = 15_000;
 const ITEMS_PAGE_SIZE = 200;
 
 interface UploadPendingRequest {
@@ -56,7 +59,6 @@ interface UploadPendingRequest {
 interface TrackedBatchState {
   id: string;
   createdAt: string;
-  pollAfterSeconds: number;
   requestId: string;
   response: BatchUploadResponse;
   batch: ImportBatchRead | null;
@@ -93,6 +95,7 @@ export class UploadTrackerService implements OnDestroy {
   private readonly batchesClient = inject(BatchesClientService);
   private readonly galleryStore = inject(GalleryStore);
   private readonly mediaService = inject(MediaService);
+  private readonly serverEvents = inject(ServerEventsService);
 
   private readonly pendingRequests = signal<UploadPendingRequest[]>([]);
   private readonly trackedBatches = signal<Record<string, TrackedBatchState>>({});
@@ -100,27 +103,79 @@ export class UploadTrackerService implements OnDestroy {
   private readonly trackedMedia = signal<Record<string, TrackedMediaState>>({});
   private readonly dismissed = signal(false);
 
-  private readonly pollTimers = new Map<string, number>();
+  private readonly hasActiveServerPollingWork = computed(() =>
+    Object.values(this.trackedBatches()).some(
+      (batch) => batch.batch === null || !isTerminalBatchStatus(batch.batch.status),
+    ) ||
+    Object.values(this.trackedMedia()).some(
+      (media) =>
+        media.taggingStatus === TaggingStatus.PENDING ||
+        media.taggingStatus === TaggingStatus.PROCESSING,
+    ),
+  );
+
+  private readonly batchDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly mediaDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly pendingBatchRefresh = new Set<string>();
+  private readonly pendingMediaRefresh = new Set<string>();
   private readonly refreshSubscriptions = new Map<string, Subscription>();
-  private readonly mediaPollTimers = new Map<string, number>();
   private readonly mediaPollSubscriptions = new Map<string, Subscription>();
   private readonly resolvedMediaIds = new Set<string>();
   private readonly mediaRefreshQueue = new Subject<string>();
-  private readonly mediaRefreshSubscription: Subscription;
+  private readonly subscriptions = new Subscription();
+  private fallbackPollTimerId: ReturnType<typeof setTimeout> | null = null;
   private nextRequestId = 0;
   private nextErrorId = 0;
 
   constructor() {
-    this.mediaRefreshSubscription = this.mediaRefreshQueue
-      .pipe(
-        concatMap((mediaId) =>
-          this.mediaService.get(mediaId).pipe(
-            tap((media) => this.galleryStore.patchItem(media)),
-            catchError(() => EMPTY),
+    this.subscriptions.add(
+      this.mediaRefreshQueue
+        .pipe(
+          concatMap((mediaId) =>
+            this.mediaService.get(mediaId).pipe(
+              tap((media) => this.galleryStore.patchItem(media)),
+              catchError(() => EMPTY),
+            ),
           ),
-        ),
-      )
-      .subscribe();
+        )
+        .subscribe(),
+    );
+
+    this.subscriptions.add(
+      this.serverEvents.on<BatchUpdatedEvent>('batch.updated').subscribe((event) => {
+        if (this.trackedBatches()[event.batch_id]) {
+          this.scheduleDebouncedRefresh(
+            this.batchDebounceTimers,
+            event.batch_id,
+            () => this.refreshBatch(event.batch_id),
+          );
+        }
+      }),
+    );
+
+    this.subscriptions.add(
+      this.serverEvents.on<MediaUpdatedEvent>('media.updated').subscribe((event) => {
+        if (this.trackedMedia()[event.media_id]) {
+          this.scheduleDebouncedRefresh(
+            this.mediaDebounceTimers,
+            event.media_id,
+            () => this.refreshTrackedMedia(event.media_id),
+          );
+        }
+      }),
+    );
+
+    this.subscriptions.add(
+      this.serverEvents.reconnected$.subscribe(() => {
+        this.refreshAllActiveWork();
+      }),
+    );
+
+    effect(() => {
+      this.serverEvents.connected();
+      this.hasActiveServerPollingWork();
+      this.syncFallbackPolling();
+    });
   }
 
   readonly itemsByFilter = computed<Record<UploadStatusFilter, UploadStatusDialogItem[]>>(() => {
@@ -429,7 +484,6 @@ export class UploadTrackerService implements OnDestroy {
       [response.batch_id]: {
         id: response.batch_id,
         createdAt: now,
-        pollAfterSeconds: this.normalizePollAfter(response.poll_after_seconds),
         requestId,
         response: {
           ...response,
@@ -481,6 +535,7 @@ export class UploadTrackerService implements OnDestroy {
       acceptedResults.map((result) => result.id),
     );
     this.refreshBatch(response.batch_id);
+    this.syncFallbackPolling();
   }
 
   registerUrlIngestStarted(response: BatchUploadResponse): void {
@@ -491,7 +546,6 @@ export class UploadTrackerService implements OnDestroy {
       [response.batch_id]: {
         id: response.batch_id,
         createdAt: now,
-        pollAfterSeconds: this.normalizePollAfter(response.poll_after_seconds),
         requestId: `url-ingest-${response.batch_id}`,
         response,
         batch: null,
@@ -507,6 +561,7 @@ export class UploadTrackerService implements OnDestroy {
       },
     }));
     this.refreshBatch(response.batch_id);
+    this.syncFallbackPolling();
   }
 
   registerUrlIngestFailed(url: string, error: string): void {
@@ -657,22 +712,20 @@ export class UploadTrackerService implements OnDestroy {
   }
 
   reset(): void {
-    for (const timerId of this.pollTimers.values()) {
-      clearTimeout(timerId);
-    }
+    this.clearFallbackTimer();
+    this.clearDebounceTimers(this.batchDebounceTimers);
+    this.clearDebounceTimers(this.mediaDebounceTimers);
+    this.pendingBatchRefresh.clear();
+    this.pendingMediaRefresh.clear();
+
     for (const subscription of this.refreshSubscriptions.values()) {
       subscription.unsubscribe();
-    }
-    for (const timerId of this.mediaPollTimers.values()) {
-      clearTimeout(timerId);
     }
     for (const subscription of this.mediaPollSubscriptions.values()) {
       subscription.unsubscribe();
     }
 
-    this.pollTimers.clear();
     this.refreshSubscriptions.clear();
-    this.mediaPollTimers.clear();
     this.mediaPollSubscriptions.clear();
     this.resolvedMediaIds.clear();
     this.galleryStore.clearOptimisticItems();
@@ -706,20 +759,24 @@ export class UploadTrackerService implements OnDestroy {
     }));
 
     mediaItems.forEach((media) => this.refreshTrackedMedia(media.id));
+    this.syncFallbackPolling();
   }
 
   ngOnDestroy(): void {
     this.reset();
-    this.mediaRefreshSubscription.unsubscribe();
+    this.subscriptions.unsubscribe();
   }
 
   private refreshBatch(batchId: string): void {
     const batch = this.trackedBatches()[batchId];
-    if (!batch || batch.refreshing) {
+    if (!batch) {
+      return;
+    }
+    if (batch.refreshing) {
+      this.pendingBatchRefresh.add(batchId);
       return;
     }
 
-    this.clearTimer(batchId);
     this.patchBatch(batchId, { refreshing: true, error: null });
 
     const subscription = forkJoin({
@@ -737,14 +794,18 @@ export class UploadTrackerService implements OnDestroy {
         this.queueResolvedMedia(previousItems, items);
         this.refreshBatchReview(batchId);
 
-        if (!isTerminalBatchStatus(batchRead.status)) {
-          this.scheduleRefresh(batchId, this.trackedBatches()[batchId]?.pollAfterSeconds ?? DEFAULT_POLL_AFTER_SECONDS);
+        if (this.pendingBatchRefresh.delete(batchId)) {
+          this.refreshBatch(batchId);
         }
+        this.syncFallbackPolling();
       },
       error: (err: { error?: { detail?: string } }) => {
         const message = err.error?.detail ?? 'Unable to refresh upload status.';
         this.patchBatch(batchId, { refreshing: false, error: message });
-        this.scheduleRefresh(batchId, this.trackedBatches()[batchId]?.pollAfterSeconds ?? DEFAULT_POLL_AFTER_SECONDS);
+        if (this.pendingBatchRefresh.delete(batchId)) {
+          this.refreshBatch(batchId);
+        }
+        this.syncFallbackPolling();
       },
     });
 
@@ -786,36 +847,16 @@ export class UploadTrackerService implements OnDestroy {
     }
   }
 
-  private scheduleRefresh(batchId: string, pollAfterSeconds: number): void {
-    this.clearTimer(batchId);
-    const timerId = window.setTimeout(
-      () => {
-        if (typeof document !== 'undefined' && document.hidden) {
-          this.scheduleRefresh(batchId, pollAfterSeconds);
-          return;
-        }
-        this.refreshBatch(batchId);
-      },
-      pollAfterSeconds * 1000,
-    );
-    this.pollTimers.set(batchId, timerId);
-  }
-
-  private clearTimer(batchId: string): void {
-    const timerId = this.pollTimers.get(batchId);
-    if (timerId != null) {
-      clearTimeout(timerId);
-      this.pollTimers.delete(batchId);
-    }
-  }
-
   private refreshTrackedMedia(mediaId: string): void {
     const media = this.trackedMedia()[mediaId];
-    if (!media || media.refreshing) {
+    if (!media) {
+      return;
+    }
+    if (media.refreshing) {
+      this.pendingMediaRefresh.add(mediaId);
       return;
     }
 
-    this.clearMediaTimer(mediaId);
     this.patchTrackedMedia(mediaId, { refreshing: true });
 
     const subscription = this.mediaService.get(mediaId).subscribe({
@@ -829,16 +870,17 @@ export class UploadTrackerService implements OnDestroy {
           refreshing: false,
         });
 
-        if (
-          updatedMedia.tagging_status === TaggingStatus.PENDING
-          || updatedMedia.tagging_status === TaggingStatus.PROCESSING
-        ) {
-          this.scheduleTrackedMediaRefresh(mediaId, DEFAULT_POLL_AFTER_SECONDS);
+        if (this.pendingMediaRefresh.delete(mediaId)) {
+          this.refreshTrackedMedia(mediaId);
         }
+        this.syncFallbackPolling();
       },
       error: () => {
         this.patchTrackedMedia(mediaId, { refreshing: false });
-        this.scheduleTrackedMediaRefresh(mediaId, DEFAULT_POLL_AFTER_SECONDS);
+        if (this.pendingMediaRefresh.delete(mediaId)) {
+          this.refreshTrackedMedia(mediaId);
+        }
+        this.syncFallbackPolling();
       },
     });
 
@@ -846,27 +888,79 @@ export class UploadTrackerService implements OnDestroy {
     this.mediaPollSubscriptions.set(mediaId, subscription);
   }
 
-  private scheduleTrackedMediaRefresh(mediaId: string, pollAfterSeconds: number): void {
-    this.clearMediaTimer(mediaId);
-    const timerId = window.setTimeout(
-      () => {
-        if (typeof document !== 'undefined' && document.hidden) {
-          this.scheduleTrackedMediaRefresh(mediaId, pollAfterSeconds);
-          return;
-        }
-        this.refreshTrackedMedia(mediaId);
-      },
-      pollAfterSeconds * 1000,
-    );
-    this.mediaPollTimers.set(mediaId, timerId);
+  private refreshAllActiveWork(): void {
+    for (const batch of Object.values(this.trackedBatches())) {
+      if (batch.batch === null || !isTerminalBatchStatus(batch.batch.status)) {
+        this.refreshBatch(batch.id);
+      }
+    }
+
+    for (const media of Object.values(this.trackedMedia())) {
+      if (
+        media.taggingStatus === TaggingStatus.PENDING ||
+        media.taggingStatus === TaggingStatus.PROCESSING
+      ) {
+        this.refreshTrackedMedia(media.id);
+      }
+    }
   }
 
-  private clearMediaTimer(mediaId: string): void {
-    const timerId = this.mediaPollTimers.get(mediaId);
-    if (timerId != null) {
-      clearTimeout(timerId);
-      this.mediaPollTimers.delete(mediaId);
+  private syncFallbackPolling(): void {
+    const shouldPoll = this.hasActiveServerPollingWork() && !this.serverEvents.connected();
+    if (shouldPoll) {
+      this.ensureFallbackTimer();
+    } else {
+      this.clearFallbackTimer();
     }
+  }
+
+  private ensureFallbackTimer(): void {
+    if (this.fallbackPollTimerId !== null) {
+      return;
+    }
+
+    this.fallbackPollTimerId = setTimeout(() => {
+      this.fallbackPollTimerId = null;
+      if (!this.hasActiveServerPollingWork() || this.serverEvents.connected()) {
+        return;
+      }
+
+      if (typeof document === 'undefined' || !document.hidden) {
+        this.refreshAllActiveWork();
+      }
+      this.syncFallbackPolling();
+    }, FALLBACK_POLL_INTERVAL_MS);
+  }
+
+  private clearFallbackTimer(): void {
+    if (this.fallbackPollTimerId !== null) {
+      clearTimeout(this.fallbackPollTimerId);
+      this.fallbackPollTimerId = null;
+    }
+  }
+
+  private scheduleDebouncedRefresh(
+    timers: Map<string, ReturnType<typeof setTimeout>>,
+    key: string,
+    callback: () => void,
+  ): void {
+    const existing = timers.get(key);
+    if (existing !== undefined) {
+      clearTimeout(existing);
+    }
+
+    const timerId = setTimeout(() => {
+      timers.delete(key);
+      callback();
+    }, EVENT_DEBOUNCE_MS);
+    timers.set(key, timerId);
+  }
+
+  private clearDebounceTimers(timers: Map<string, ReturnType<typeof setTimeout>>): void {
+    for (const timerId of timers.values()) {
+      clearTimeout(timerId);
+    }
+    timers.clear();
   }
 
   private patchTrackedMedia(mediaId: string, patch: Partial<TrackedMediaState>): void {
@@ -901,13 +995,5 @@ export class UploadTrackerService implements OnDestroy {
         },
       };
     });
-  }
-
-  private normalizePollAfter(value: number): number {
-    if (!Number.isFinite(value) || value <= 0) {
-      return DEFAULT_POLL_AFTER_SECONDS;
-    }
-
-    return Math.max(1, Math.round(value));
   }
 }

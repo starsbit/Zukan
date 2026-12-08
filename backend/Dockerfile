@@ -21,4 +21,4 @@ COPY backend/ ./backend/
 
 RUN mkdir -p storage model_cache
 
-CMD ["uvicorn", "backend.app.main:api", "--host", "0.0.0.0", "--port", "8000", "--log-level", "info", "--access-log"]
+CMD ["uvicorn", "backend.app.main:api", "--host", "0.0.0.0", "--port", "8000", "--log-level", "info", "--access-log", "--timeout-graceful-shutdown", "5"]

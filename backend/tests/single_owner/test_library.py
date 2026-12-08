@@ -42,6 +42,16 @@ async def test_upload_album_favorite_and_metadata_journey(
     assert uploaded.status_code == 202, uploaded.text
     mid = uploaded.json()["results"][0]["id"]
     assert mid
+    async with maker() as db:
+        from backend.app.models.background_jobs import BackgroundJob
+
+        queued_jobs = (
+            await db.scalars(
+                select(BackgroundJob).where(BackgroundJob.entity_id == uuid.UUID(mid))
+            )
+        ).all()
+        assert len(queued_jobs) == 1
+        assert queued_jobs[0].job_type == "tag_media"
     duplicate = await client.post(
         "/api/v1/media",
         headers=headers,

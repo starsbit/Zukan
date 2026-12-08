@@ -42,6 +42,7 @@ STEPS: tuple[str, ...] = (
     "DELETE FROM notifications",
     "DELETE FROM import_batch_items",
     "DELETE FROM import_batches",
+    "DELETE FROM background_jobs",
     "DELETE FROM storage_migrations",
     """UPDATE users SET username = 'demo', email = 'demo@localhost', hashed_password = '!demo',
     show_nsfw = false, show_sensitive = false, avatar_media_id = NULL""",

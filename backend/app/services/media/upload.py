@@ -11,6 +11,7 @@ from sqlalchemy import inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from backend.app.errors.error import AppError
 from backend.app.models.auth import User
+from backend.app.models.background_jobs import BackgroundJobType
 from backend.app.models.media import Media, MediaType
 from backend.app.models.processing import (
     BatchStatus,
@@ -28,6 +29,8 @@ from backend.app.utils.media_common import (
     limit_error_message,
     normalize_manual_tags,
 )
+from backend.app.services.background_jobs import enqueue_job
+from backend.app.services.events import EVENT_BATCH_UPDATED, publish_event
 from backend.app.services.media import get_tag_queue
 from backend.app.services.media.processing import MediaProcessingService
 from backend.app.services.media.query import MediaQueryService
@@ -41,7 +44,6 @@ from backend.app.utils.storage import (
 )
 from backend.app.utils.tagging import tag_names_mark_nsfw, tag_names_mark_sensitive
 from backend.app.utils.thumbnails import generate_media_assets
-from backend.app.ml.ocr import ocr_backend
 
 logger = logging.getLogger(__name__)
 
@@ -77,14 +79,10 @@ class MediaPostProcessor:
         if not media_ids:
             return
         queue = get_tag_queue()
-        if queue:
+        if queue is not None:
             logger.info("Queued media for background post-processing count=%s", len(media_ids))
             for media_id in media_ids:
                 await queue.put(media_id)
-            return
-        logger.info("Running inline OCR post-processing count=%s", len(media_ids))
-        for media_id in media_ids:
-            await self._processing.run_ocr_for_media(media_id, ocr_backend)
 
 
 class MediaUploadWorkflow:
@@ -131,6 +129,7 @@ class MediaUploadWorkflow:
                 ctx=ctx,
             )
         self._finalize_upload_batch(upload_batch, ctx)
+        await self._enqueue_background_jobs(upload_batch, ctx.processing_media_ids)
         await self._db.commit()
         await self._attach_album_if_needed(album_id, ctx.queued_media_ids, user)
         await self._post_processor.dispatch(ctx.processing_media_ids)
@@ -502,6 +501,7 @@ class MediaUploadWorkflow:
                 ctx=ctx,
             )
         self._finalize_upload_batch(upload_batch, ctx)
+        await self._enqueue_background_jobs(upload_batch, ctx.processing_media_ids)
         await self._db.commit()
         await self._attach_album_if_needed(album_id, ctx.queued_media_ids, user)
         await self._post_processor.dispatch(ctx.processing_media_ids)
@@ -637,6 +637,28 @@ class MediaUploadWorkflow:
             media.is_sensitive = tag_names_mark_sensitive(normalized_tags)
         return media
 
+    async def _enqueue_background_jobs(
+        self, upload_batch: ImportBatch, media_ids: list[uuid.UUID]
+    ) -> None:
+        for media_id in media_ids:
+            await enqueue_job(
+                self._db,
+                BackgroundJobType.TAG_MEDIA,
+                entity_id=media_id,
+                dedupe_key=f"tag_media:{media_id}",
+                priority=10,
+            )
+        status_value = (
+            upload_batch.status.value
+            if hasattr(upload_batch.status, "value")
+            else str(upload_batch.status)
+        )
+        await publish_event(
+            self._db,
+            EVENT_BATCH_UPDATED,
+            {"batch_id": str(upload_batch.id), "status": status_value},
+        )
+
     def _finalize_upload_batch(self, upload_batch: ImportBatch, ctx: UploadBatchContext) -> None:
         upload_batch.queued_items = ctx.pending_items
         upload_batch.processing_items = 0
@@ -753,7 +775,18 @@ class MediaUploadService:
         item.step = ProcessingStep.tag
         item.progress_percent = 100
         item.error = None
-        await self._refresh_import_batch_status(item.batch_id)
+        batch = await self._refresh_import_batch_status(item.batch_id)
+        if batch is not None:
+            status_value = (
+                batch.status.value
+                if hasattr(batch.status, "value")
+                else str(batch.status)
+            )
+            await publish_event(
+                self._db,
+                EVENT_BATCH_UPDATED,
+                {"batch_id": str(batch.id), "status": status_value},
+            )
         await self._db.commit()
 
     async def mark_upload_batch_item_failed(self, media_id: uuid.UUID, error_message: str) -> None:
@@ -764,13 +797,24 @@ class MediaUploadService:
         item.step = ProcessingStep.tag
         item.progress_percent = 100
         item.error = limit_error_message(error_message)
-        await self._refresh_import_batch_status(item.batch_id)
+        batch = await self._refresh_import_batch_status(item.batch_id)
+        if batch is not None:
+            status_value = (
+                batch.status.value
+                if hasattr(batch.status, "value")
+                else str(batch.status)
+            )
+            await publish_event(
+                self._db,
+                EVENT_BATCH_UPDATED,
+                {"batch_id": str(batch.id), "status": status_value},
+            )
         await self._db.commit()
 
-    async def _refresh_import_batch_status(self, batch_id: uuid.UUID) -> None:
+    async def _refresh_import_batch_status(self, batch_id: uuid.UUID) -> ImportBatch | None:
         batch = await self._query.get_import_batch(batch_id)
         if batch is None:
-            return
+            return None
 
         statuses = await self._query.get_import_batch_statuses(batch_id)
         batch.total_items = len(statuses)
@@ -783,7 +827,7 @@ class MediaUploadService:
         if batch.queued_items > 0 or batch.processing_items > 0:
             batch.status = BatchStatus.running
             batch.finished_at = None
-            return
+            return batch
         if batch.failed_items == batch.total_items and batch.total_items > 0:
             batch.status = BatchStatus.failed
         elif batch.failed_items > 0:
@@ -791,6 +835,7 @@ class MediaUploadService:
         else:
             batch.status = BatchStatus.done
         batch.finished_at = datetime.now(timezone.utc)
+        return batch
 
 
 def _normalize_utc(value: datetime) -> datetime:

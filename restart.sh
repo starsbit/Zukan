@@ -32,8 +32,8 @@ require_secret() {
 require_secret POSTGRES_PASSWORD
 require_secret SECRET_KEY
 
-compose build api frontend
-compose stop api
+compose build api worker frontend
+compose stop api worker
 compose up -d --remove-orphans
 
 demo_dir="${ZUKAN_DEMO_DIR:-$(dirname -- "$PWD")/zukan-demo}"

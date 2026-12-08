@@ -34,6 +34,7 @@ services:
       LIBRARY_MOUNT_PATH: ${LIBRARY_MOUNT_PATH:-}
       LIBRARY_MOUNT_TYPES: ${LIBRARY_MOUNT_TYPES:-}
       EMBEDDING_BACKEND: ${EMBEDDING_BACKEND:-clip_onnx_v1}
+      EMBEDDED_WORKER: "false"
       LOG_LEVEL: INFO
     volumes:
       - type: bind

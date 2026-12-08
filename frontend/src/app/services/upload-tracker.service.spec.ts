@@ -1,14 +1,33 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { Subject, filter, map, of } from 'rxjs';
 import { describe, afterEach, expect, it, vi } from 'vitest';
+import { ServerEvent, ServerEventType } from '../models/events';
 import { MediaType, ProcessingStatus, TaggingStatus } from '../models/media';
 import { BatchItemStatus, BatchStatus, BatchType, ProcessingStep } from '../models/processing';
 import { GalleryStore } from './gallery.store';
 import { MediaService } from './media.service';
+import { ServerEventsService } from './server-events.service';
 import { BatchesClientService } from './web/batches-client.service';
 import { UploadTrackerService } from './upload-tracker.service';
 
 const emptyReviewPage = { total: 0, items: [], recommendation_groups: [] };
+
+function createMockServerEvents(initialConnected = false) {
+  const connected = signal(initialConnected);
+  const events$ = new Subject<ServerEvent>();
+  const reconnected$ = new Subject<void>();
+  return {
+    connected,
+    events$,
+    reconnected$,
+    on: <T>(type: ServerEventType) =>
+      events$.pipe(
+        filter((event) => event.type === type),
+        map((event) => event.data as unknown as T),
+      ),
+  };
+}
 
 describe('UploadTrackerService', () => {
   afterEach(() => {
@@ -61,6 +80,7 @@ describe('UploadTrackerService', () => {
     await TestBed.configureTestingModule({
       providers: [
         UploadTrackerService,
+        { provide: ServerEventsService, useValue: createMockServerEvents() },
         {
           provide: BatchesClientService,
           useValue: { get, listItems, listReviewItems: vi.fn(() => of(emptyReviewPage)) },
@@ -220,6 +240,7 @@ describe('UploadTrackerService', () => {
     await TestBed.configureTestingModule({
       providers: [
         UploadTrackerService,
+        { provide: ServerEventsService, useValue: createMockServerEvents() },
         { provide: BatchesClientService, useValue: { get, listItems, listReviewItems } },
         {
           provide: GalleryStore,
@@ -436,6 +457,7 @@ describe('UploadTrackerService', () => {
     await TestBed.configureTestingModule({
       providers: [
         UploadTrackerService,
+        { provide: ServerEventsService, useValue: createMockServerEvents() },
         {
           provide: BatchesClientService,
           useValue: { get, listItems, listReviewItems: vi.fn(() => of(emptyReviewPage)) },
@@ -479,13 +501,13 @@ describe('UploadTrackerService', () => {
     expect(service.summary().itemCounts.processing).toBe(1);
     expect(service.itemsByFilter().processing).toHaveLength(1);
 
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(15_000);
     expect(get).toHaveBeenCalledTimes(2);
     expect(listItems).toHaveBeenCalledTimes(3);
     expect(service.summary().itemCounts.done).toBe(3);
     expect(service.hasActiveWork()).toBe(false);
 
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(15_000);
     expect(get).toHaveBeenCalledTimes(2);
   });
 
@@ -493,6 +515,7 @@ describe('UploadTrackerService', () => {
     await TestBed.configureTestingModule({
       providers: [
         UploadTrackerService,
+        { provide: ServerEventsService, useValue: createMockServerEvents() },
         {
           provide: BatchesClientService,
           useValue: {
@@ -632,6 +655,7 @@ describe('UploadTrackerService', () => {
     await TestBed.configureTestingModule({
       providers: [
         UploadTrackerService,
+        { provide: ServerEventsService, useValue: createMockServerEvents() },
         {
           provide: BatchesClientService,
           useValue: { get, listItems, listReviewItems: vi.fn(() => of(emptyReviewPage)) },
@@ -779,6 +803,7 @@ describe('UploadTrackerService', () => {
     await TestBed.configureTestingModule({
       providers: [
         UploadTrackerService,
+        { provide: ServerEventsService, useValue: createMockServerEvents() },
         {
           provide: BatchesClientService,
           useValue: {
@@ -828,7 +853,7 @@ describe('UploadTrackerService', () => {
     expect(service.visible()).toBe(true);
     expect(service.summary().itemCounts.processing).toBe(1);
 
-    await vi.advanceTimersByTimeAsync(3000);
+    await vi.advanceTimersByTimeAsync(15_000);
     expect(service.summary().itemCounts.done).toBe(1);
     expect(service.hasActiveWork()).toBe(false);
     expect(galleryStore.patchItem).toHaveBeenCalled();
@@ -889,6 +914,7 @@ describe('UploadTrackerService', () => {
     await TestBed.configureTestingModule({
       providers: [
         UploadTrackerService,
+        { provide: ServerEventsService, useValue: createMockServerEvents() },
         {
           provide: BatchesClientService,
           useValue: { get, listItems, listReviewItems: vi.fn(() => of(emptyReviewPage)) },
@@ -928,7 +954,7 @@ describe('UploadTrackerService', () => {
     expect(service.summary().totalTrackedItems).toBe(0);
     expect(galleryStore.clearOptimisticItems).toHaveBeenCalledTimes(1);
 
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(15_000);
     expect(get).toHaveBeenCalledTimes(1);
   });
 
@@ -943,6 +969,7 @@ describe('UploadTrackerService', () => {
     await TestBed.configureTestingModule({
       providers: [
         UploadTrackerService,
+        { provide: ServerEventsService, useValue: createMockServerEvents() },
         { provide: BatchesClientService, useValue: { get: vi.fn(), listItems: vi.fn(), listReviewItems: vi.fn(() => of(emptyReviewPage)) } },
         { provide: GalleryStore, useValue: galleryStore },
         { provide: MediaService, useValue: { get: vi.fn(() => of()) } },
@@ -953,5 +980,309 @@ describe('UploadTrackerService', () => {
     service.reset();
 
     expect(galleryStore.clearOptimisticItems).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes batches on debounced batch.updated events and skips polling while SSE is connected', async () => {
+    vi.useFakeTimers();
+
+    const serverEvents = createMockServerEvents(true);
+    const get = vi
+      .fn()
+      .mockReturnValueOnce(
+        of({
+          id: 'b1',
+          user_id: 'u1',
+          type: BatchType.UPLOAD,
+          status: BatchStatus.RUNNING,
+          total_items: 1,
+          queued_items: 0,
+          processing_items: 1,
+          done_items: 0,
+          failed_items: 0,
+          uploaded_at: '2026-03-29T10:00:00Z',
+          started_at: '2026-03-29T10:00:01Z',
+          finished_at: null,
+          last_heartbeat_at: '2026-03-29T10:00:02Z',
+          app_version: null,
+          worker_version: null,
+          error_summary: null,
+        }),
+      )
+      .mockReturnValueOnce(
+        of({
+          id: 'b1',
+          user_id: 'u1',
+          type: BatchType.UPLOAD,
+          status: BatchStatus.DONE,
+          total_items: 1,
+          queued_items: 0,
+          processing_items: 0,
+          done_items: 1,
+          failed_items: 0,
+          uploaded_at: '2026-03-29T10:00:00Z',
+          started_at: '2026-03-29T10:00:01Z',
+          finished_at: '2026-03-29T10:00:05Z',
+          last_heartbeat_at: '2026-03-29T10:00:05Z',
+          app_version: null,
+          worker_version: null,
+          error_summary: null,
+        }),
+      );
+    const listItems = vi.fn().mockReturnValue(
+      of({
+        total: 1,
+        next_cursor: null,
+        has_more: false,
+        page_size: 200,
+        items: [],
+      }),
+    );
+
+    await TestBed.configureTestingModule({
+      providers: [
+        UploadTrackerService,
+        { provide: ServerEventsService, useValue: serverEvents },
+        {
+          provide: BatchesClientService,
+          useValue: { get, listItems, listReviewItems: vi.fn(() => of(emptyReviewPage)) },
+        },
+        {
+          provide: GalleryStore,
+          useValue: {
+            addAcceptedUploads: vi.fn(),
+            patchItem: vi.fn(),
+            resolveOptimisticMediaId: vi.fn(),
+            clearOptimisticItems: vi.fn(),
+          },
+        },
+        { provide: MediaService, useValue: { get: vi.fn(() => of()) } },
+      ],
+    }).compileComponents();
+
+    const service = TestBed.inject(UploadTrackerService);
+    const requestId = service.registerPendingBatch([new File(['a'], 'one.jpg')]);
+    service.markBatchUploading(requestId);
+    service.registerBatchStarted(
+      requestId,
+      {
+        batch_id: 'b1',
+        batch_url: '/api/v1/me/import-batches/b1',
+        batch_items_url: '/api/v1/me/import-batches/b1/items',
+        poll_after_seconds: 1,
+        webhooks_supported: false,
+        accepted: 1,
+        duplicates: 0,
+        errors: 0,
+        results: [],
+      },
+      [new File(['a'], 'one.jpg')],
+    );
+
+    expect(get).toHaveBeenCalledTimes(1);
+
+    // No polling occurs while SSE is connected
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    // Burst batch.updated events coalesce within 150ms into a single refresh
+    serverEvents.events$.next({ type: 'batch.updated', data: { batch_id: 'b1', status: 'running' } });
+    serverEvents.events$.next({ type: 'batch.updated', data: { batch_id: 'b1', status: 'running' } });
+    serverEvents.events$.next({ type: 'batch.updated', data: { batch_id: 'b1', status: 'done' } });
+    await vi.advanceTimersByTimeAsync(149);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(service.hasActiveWork()).toBe(false);
+  });
+
+  it('refreshes retagged media on debounced media.updated events and on SSE reconnect', async () => {
+    vi.useFakeTimers();
+
+    const serverEvents = createMockServerEvents(true);
+    const mediaPayload = (taggingStatus: TaggingStatus) => ({
+      id: 'm1',
+      filename: 'one.jpg',
+      original_filename: 'one.jpg',
+      media_type: MediaType.IMAGE,
+      metadata: {
+        file_size: 100,
+        width: 10,
+        height: 10,
+        duration_seconds: null,
+        frame_count: null,
+        mime_type: 'image/jpeg',
+        captured_at: '2026-03-29T10:00:00Z',
+      },
+      version: 1,
+      uploaded_at: '2026-03-29T10:00:00Z',
+      deleted_at: null,
+      tags: [],
+      ocr_text_override: null,
+      is_nsfw: false,
+      tagging_status: taggingStatus,
+      tagging_error: null,
+      thumbnail_status: ProcessingStatus.DONE,
+      poster_status: ProcessingStatus.NOT_APPLICABLE,
+      ocr_text: null,
+      is_favorited: false,
+      tag_details: [],
+      external_refs: [],
+      entities: [],
+      related_posts: [],
+    });
+
+    const mediaService = {
+      get: vi
+        .fn()
+        .mockReturnValueOnce(of(mediaPayload(TaggingStatus.PROCESSING)))
+        .mockReturnValueOnce(of(mediaPayload(TaggingStatus.PROCESSING)))
+        .mockReturnValueOnce(of(mediaPayload(TaggingStatus.DONE))),
+    };
+
+    await TestBed.configureTestingModule({
+      providers: [
+        UploadTrackerService,
+        { provide: ServerEventsService, useValue: serverEvents },
+        {
+          provide: BatchesClientService,
+          useValue: { get: vi.fn(), listItems: vi.fn(), listReviewItems: vi.fn(() => of(emptyReviewPage)) },
+        },
+        {
+          provide: GalleryStore,
+          useValue: {
+            addAcceptedUploads: vi.fn(),
+            patchItem: vi.fn(),
+            resolveOptimisticMediaId: vi.fn(),
+            clearOptimisticItems: vi.fn(),
+          },
+        },
+        { provide: MediaService, useValue: mediaService },
+      ],
+    }).compileComponents();
+
+    const service = TestBed.inject(UploadTrackerService);
+    service.registerRetagging([mediaPayload(TaggingStatus.DONE)]);
+    expect(mediaService.get).toHaveBeenCalledTimes(1);
+
+    // Zero polling while SSE is connected
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(mediaService.get).toHaveBeenCalledTimes(1);
+
+    // Burst media.updated events coalesce into one refresh after 150ms
+    serverEvents.events$.next({
+      type: 'media.updated',
+      data: { media_id: 'm1', tagging_status: 'processing', version: 2 },
+    });
+    serverEvents.events$.next({
+      type: 'media.updated',
+      data: { media_id: 'm1', tagging_status: 'processing', version: 3 },
+    });
+    await vi.advanceTimersByTimeAsync(150);
+    expect(mediaService.get).toHaveBeenCalledTimes(2);
+
+    // SSE reconnect catches up active tracked work immediately
+    serverEvents.reconnected$.next();
+    expect(mediaService.get).toHaveBeenCalledTimes(3);
+    expect(service.hasActiveWork()).toBe(false);
+  });
+
+  it('activates 15s fallback polling when SSE disconnects and skips ticks while document is hidden', async () => {
+    vi.useFakeTimers();
+
+    const serverEvents = createMockServerEvents(true);
+    const hiddenSpy = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    const get = vi.fn().mockReturnValue(
+      of({
+        id: 'b1',
+        user_id: 'u1',
+        type: BatchType.UPLOAD,
+        status: BatchStatus.RUNNING,
+        total_items: 1,
+        queued_items: 0,
+        processing_items: 1,
+        done_items: 0,
+        failed_items: 0,
+        uploaded_at: '2026-03-29T10:00:00Z',
+        started_at: '2026-03-29T10:00:01Z',
+        finished_at: null,
+        last_heartbeat_at: '2026-03-29T10:00:02Z',
+        app_version: null,
+        worker_version: null,
+        error_summary: null,
+      }),
+    );
+    const listItems = vi.fn().mockReturnValue(
+      of({
+        total: 1,
+        next_cursor: null,
+        has_more: false,
+        page_size: 200,
+        items: [],
+      }),
+    );
+
+    await TestBed.configureTestingModule({
+      providers: [
+        UploadTrackerService,
+        { provide: ServerEventsService, useValue: serverEvents },
+        {
+          provide: BatchesClientService,
+          useValue: { get, listItems, listReviewItems: vi.fn(() => of(emptyReviewPage)) },
+        },
+        {
+          provide: GalleryStore,
+          useValue: {
+            addAcceptedUploads: vi.fn(),
+            patchItem: vi.fn(),
+            resolveOptimisticMediaId: vi.fn(),
+            clearOptimisticItems: vi.fn(),
+          },
+        },
+        { provide: MediaService, useValue: { get: vi.fn(() => of()) } },
+      ],
+    }).compileComponents();
+
+    const service = TestBed.inject(UploadTrackerService);
+    const requestId = service.registerPendingBatch([new File(['a'], 'one.jpg')]);
+    service.markBatchUploading(requestId);
+    service.registerBatchStarted(
+      requestId,
+      {
+        batch_id: 'b1',
+        batch_url: '/api/v1/me/import-batches/b1',
+        batch_items_url: '/api/v1/me/import-batches/b1/items',
+        poll_after_seconds: 1,
+        webhooks_supported: false,
+        accepted: 1,
+        duplicates: 0,
+        errors: 0,
+        results: [],
+      },
+      [new File(['a'], 'one.jpg')],
+    );
+    TestBed.tick();
+
+    expect(get).toHaveBeenCalledTimes(1);
+
+    // Disconnect SSE -> fallback polling starts
+    serverEvents.connected.set(false);
+    TestBed.tick();
+
+    // Hidden tab skips tick
+    hiddenSpy.mockReturnValue(true);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(get).toHaveBeenCalledTimes(1);
+
+    // Visible tab runs 15s fallback poll
+    hiddenSpy.mockReturnValue(false);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(get).toHaveBeenCalledTimes(2);
+
+    // Reconnect stops fallback polling
+    serverEvents.connected.set(true);
+    TestBed.tick();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(get).toHaveBeenCalledTimes(2);
   });
 });

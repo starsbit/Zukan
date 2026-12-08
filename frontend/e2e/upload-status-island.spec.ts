@@ -98,6 +98,18 @@ async function uploadSyntheticImage(page: Page): Promise<void> {
 async function registerUploadStatusRoutes(page: Page): Promise<void> {
   let batchStatusCalls = 0;
   let batchItemsCalls = 0;
+  let uploadPosted = false;
+
+  await page.unroute('**/api/v1/events**').catch(() => undefined);
+  await page.route('**/api/v1/events**', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      body: uploadPosted
+        ? 'event: batch.updated\ndata: {"batch_id":"b-upload","status":"done"}\n\n'
+        : ': connected\n\n',
+    });
+  });
 
   await page.route('**/api/v1/media/search**', async (route: Route) => {
     await route.fulfill({
@@ -131,6 +143,7 @@ async function registerUploadStatusRoutes(page: Page): Promise<void> {
       return;
     }
 
+    uploadPosted = true;
     await route.fulfill({
       json: {
         batch_id: 'b-upload',
@@ -262,6 +275,9 @@ test.describe('Upload status island', () => {
       'October 31, 2025',
       'October 24, 2025',
     ]);
-    await expect(page.locator('zukan-upload-status-island')).toContainText('Upload and processing finished');
+    await expect(page.locator('zukan-upload-status-island')).toContainText(
+      'Upload and processing finished',
+      { timeout: 20_000 },
+    );
   });
 });

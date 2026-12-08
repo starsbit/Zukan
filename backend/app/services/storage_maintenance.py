@@ -50,7 +50,13 @@ async def inspect(db):
 async def cleanup(db, media_ids, root, identity):
     async with storage.control_lock:
         unfinished = await db.scalar(select(StorageMigration).where(StorageMigration.state != 'complete').limit(1))
-        if storage.job_tasks or storage.scan_lock.locked() or storage.storage_gate.paused or unfinished:
+        if (
+            storage.job_tasks
+            or storage.scan_lock.locked()
+            or storage.storage_gate.paused
+            or unfinished
+            or await storage.has_active_storage_jobs(db)
+        ):
             raise ValueError('Finish storage scanning or migration before maintenance')
         if root != str(root_path()) or identity != storage.settings.library_root_identity:
             raise ValueError('Library changed; inspect it again before cleanup')

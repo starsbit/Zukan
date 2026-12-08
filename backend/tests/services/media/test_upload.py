@@ -9,7 +9,7 @@ import pytest
 from fastapi import UploadFile
 from backend.app.models.media import Media
 from backend.app.models.relations import MediaExternalRef
-from backend.app.models.processing import BatchStatus, ImportBatch, ImportBatchItem, ItemStatus, ProcessingStep
+from backend.app.models.processing import BatchStatus, BatchType, ImportBatch, ImportBatchItem, ItemStatus, ProcessingStep
 from backend.app.schemas import ExternalRefCreate
 from backend.app.services.media.upload import MediaPostProcessor, MediaUploadService, MediaUploadWorkflow, UploadBatchContext, calculate_batch_status
 
@@ -32,7 +32,7 @@ async def test_post_processor_uses_queue_when_available():
     processing.run_ocr_for_media.assert_not_awaited()
 
 @pytest.mark.asyncio
-async def test_post_processor_falls_back_to_ocr_when_no_queue():
+async def test_post_processor_does_not_run_inline_ocr_when_no_queue():
     processing = SimpleNamespace(run_ocr_for_media=AsyncMock())
     post = MediaPostProcessor(processing)
     media_id = uuid.uuid4()
@@ -40,7 +40,31 @@ async def test_post_processor_falls_back_to_ocr_when_no_queue():
     with patch("backend.app.services.media.upload.get_tag_queue", return_value=None):
         await post.dispatch([media_id])
 
-    processing.run_ocr_for_media.assert_awaited_once()
+    processing.run_ocr_for_media.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_enqueue_background_jobs_enqueues_tag_media_and_publishes_batch_event(
+    fake_db, stub_query
+):
+    workflow = MediaUploadWorkflow(
+        db=fake_db,
+        query=stub_query,
+        tags_repo=SimpleNamespace(set_media_tag_links=AsyncMock()),
+        post_processor=SimpleNamespace(dispatch=AsyncMock()),
+    )
+    batch = ImportBatch(type=BatchType.upload, status=BatchStatus.running)
+    batch.id = uuid.uuid4()
+    m1, m2 = uuid.uuid4(), uuid.uuid4()
+
+    with (
+        patch("backend.app.services.media.upload.enqueue_job", AsyncMock()) as enqueue_mock,
+        patch("backend.app.services.media.upload.publish_event", AsyncMock()) as publish_mock,
+    ):
+        await workflow._enqueue_background_jobs(batch, [m1, m2])
+
+    assert enqueue_mock.await_count == 2
+    publish_mock.assert_awaited_once()
 
 @pytest.mark.asyncio
 async def test_handle_existing_media_duplicate_sets_skipped(fake_db, stub_query):

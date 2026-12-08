@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
 import { RouterOutlet } from '@angular/router';
 import { DemoNoticeService } from './services/demo-notice.service';
+import { ServerEventsService } from './services/server-events.service';
 import { StorageSetupService } from './services/storage-setup.service';
 import { ThemeService } from './services/theme.service';
 
@@ -15,4 +16,5 @@ export class App {
   protected readonly theme = inject(ThemeService);
   protected readonly storageSetup = inject(StorageSetupService);
   protected readonly demoNotice = inject(DemoNoticeService);
+  protected readonly serverEvents = inject(ServerEventsService);
 }

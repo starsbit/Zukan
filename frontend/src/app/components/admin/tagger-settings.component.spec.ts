@@ -1,8 +1,11 @@
+import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { NoopAnimationsModule } from '@angular/platform-browser/animations';
-import { of, throwError } from 'rxjs';
+import { Subject, filter, map, of, throwError } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AdminTaggerStatus } from '../../models/admin';
+import { ServerEvent, ServerEventType } from '../../models/events';
+import { ServerEventsService } from '../../services/server-events.service';
 import { AdminClientService } from '../../services/web/admin-client.service';
 import { TaggerSettingsComponent } from './tagger-settings.component';
 
@@ -26,11 +29,20 @@ const loading: AdminTaggerStatus = { ...ready, status: 'loading', target: 'pixai
 
 describe('TaggerSettingsComponent', () => {
   let client: { getTagger: ReturnType<typeof vi.fn>; setTagger: ReturnType<typeof vi.fn> };
+  let serverEvents: {
+    connected: ReturnType<typeof signal<boolean>>;
+    events$: Subject<ServerEvent>;
+    reconnected$: Subject<void>;
+    on: <T>(type: ServerEventType) => ReturnType<Subject<ServerEvent>['pipe']>;
+  };
 
   function create() {
     TestBed.configureTestingModule({
       imports: [TaggerSettingsComponent, NoopAnimationsModule],
-      providers: [{ provide: AdminClientService, useValue: client }],
+      providers: [
+        { provide: AdminClientService, useValue: client },
+        { provide: ServerEventsService, useValue: serverEvents },
+      ],
     });
     const fixture = TestBed.createComponent(TaggerSettingsComponent);
     fixture.detectChanges();
@@ -40,6 +52,17 @@ describe('TaggerSettingsComponent', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     client = { getTagger: vi.fn().mockReturnValue(of(ready)), setTagger: vi.fn() };
+    const events$ = new Subject<ServerEvent>();
+    serverEvents = {
+      connected: signal(false),
+      events$,
+      reconnected$: new Subject<void>(),
+      on: <T>(type: ServerEventType) =>
+        events$.pipe(
+          filter((event) => event.type === type),
+          map((event) => event.data as unknown as T),
+        ),
+    };
   });
 
   afterEach(() => {
@@ -76,7 +99,7 @@ describe('TaggerSettingsComponent', () => {
 
     client.getTagger.mockReturnValue(of({ ...ready, active: 'pixai_v1_336_int8' }));
     client.getTagger.mockClear();
-    vi.advanceTimersByTime(3000);
+    vi.advanceTimersByTime(5000);
     fixture.detectChanges();
 
     expect(client.getTagger).toHaveBeenCalledTimes(1);
@@ -84,7 +107,7 @@ describe('TaggerSettingsComponent', () => {
     expect(fixture.componentInstance.selected()).toBe('pixai_v1_336_int8');
     expect(fixture.nativeElement.textContent).not.toContain('Downloading and loading');
 
-    vi.advanceTimersByTime(9000);
+    vi.advanceTimersByTime(10_000);
     expect(client.getTagger).toHaveBeenCalledTimes(1);
   });
 
@@ -101,7 +124,7 @@ describe('TaggerSettingsComponent', () => {
     const fixture = create();
 
     client.getTagger.mockReturnValue(of({ ...ready, status: 'failed', error: 'no network' }));
-    vi.advanceTimersByTime(3000);
+    vi.advanceTimersByTime(5000);
     fixture.detectChanges();
 
     expect(fixture.nativeElement.textContent).toContain('no network');
@@ -133,11 +156,91 @@ describe('TaggerSettingsComponent', () => {
     create();
 
     client.getTagger.mockClear();
-    vi.advanceTimersByTime(6000);
+    vi.advanceTimersByTime(10_000);
     expect(client.getTagger).not.toHaveBeenCalled();
 
     hiddenSpy.mockReturnValue(false);
-    vi.advanceTimersByTime(3000);
+    vi.advanceTimersByTime(5000);
     expect(client.getTagger).toHaveBeenCalledTimes(1);
+  });
+
+  it('updates status directly on tagger.updated events without polling while SSE is connected', () => {
+    serverEvents.connected.set(true);
+    client.setTagger.mockReturnValue(of(loading));
+    const fixture = create();
+    fixture.componentInstance.selected.set('pixai_v1_336_int8');
+    fixture.componentInstance.apply();
+    fixture.detectChanges();
+
+    client.getTagger.mockClear();
+    vi.advanceTimersByTime(15_000);
+    expect(client.getTagger).not.toHaveBeenCalled();
+
+    serverEvents.events$.next({
+      type: 'tagger.updated',
+      data: {
+        active: 'pixai_v1_336_int8',
+        status: 'ready',
+        target: null,
+        error: null,
+        execution_provider: 'CPUExecutionProvider',
+      },
+    });
+    fixture.detectChanges();
+
+    expect(client.getTagger).not.toHaveBeenCalled();
+    expect(fixture.componentInstance.status()?.active).toBe('pixai_v1_336_int8');
+    expect(fixture.componentInstance.loading()).toBe(false);
+    expect(fixture.nativeElement.textContent).toContain('Active: PixAI v1.0 336px INT8 (CPU)');
+  });
+
+  it('refreshes on SSE reconnect only while loading', () => {
+    client.getTagger.mockReturnValue(of(ready));
+    const fixture = create();
+    client.getTagger.mockClear();
+
+    serverEvents.reconnected$.next();
+    expect(client.getTagger).not.toHaveBeenCalled();
+
+    fixture.componentInstance.status.set(loading);
+    serverEvents.reconnected$.next();
+    expect(client.getTagger).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not regress status back to loading if terminal tagger.updated SSE arrives before 202 response', () => {
+    const pendingSwitch = new Subject<AdminTaggerStatus>();
+    client.setTagger.mockReturnValue(pendingSwitch.asObservable());
+    serverEvents.connected.set(true);
+
+    const fixture = create();
+    fixture.componentInstance.selected.set('pixai_v1_336_int8');
+    fixture.componentInstance.apply();
+
+    // Terminal SSE event arrives before the HTTP 202 callback runs.
+    serverEvents.events$.next({
+      type: 'tagger.updated',
+      data: {
+        active: 'pixai_v1_336_int8',
+        status: 'ready',
+        target: null,
+        error: null,
+        execution_provider: 'CPUExecutionProvider',
+      },
+    });
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.status()?.status).toBe('ready');
+    expect(fixture.componentInstance.status()?.active).toBe('pixai_v1_336_int8');
+    expect(fixture.componentInstance.loading()).toBe(false);
+
+    // Late HTTP 202 callback arrives with stale loading payload.
+    pendingSwitch.next(loading);
+    pendingSwitch.complete();
+    fixture.detectChanges();
+
+    expect(fixture.componentInstance.submitting()).toBe(false);
+    expect(fixture.componentInstance.status()?.status).toBe('ready');
+    expect(fixture.componentInstance.status()?.active).toBe('pixai_v1_336_int8');
+    expect(fixture.componentInstance.loading()).toBe(false);
   });
 });

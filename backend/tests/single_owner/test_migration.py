@@ -13,7 +13,7 @@ async def test_empty_install_and_second_start(isolated_database):
         assert await db.scalar(text("SELECT count(*) FROM users")) == 0
         assert (
             await db.scalar(text("SELECT version_num FROM alembic_version"))
-            == "0028_media_previews_and_cleanup"
+            == "0029_background_jobs"
         )
 
         def schema(c):
@@ -47,6 +47,16 @@ async def test_empty_install_and_second_start(isolated_database):
             assert "ix_album_media_media_id" in {
                 x["name"] for x in i.get_indexes("album_media")
             }
+            assert "background_jobs" in set(i.get_table_names())
+            assert {
+                "tagger_active_backend",
+                "tagger_status",
+                "tagger_target_backend",
+                "tagger_error",
+                "tagger_execution_provider",
+                "tagger_updated_at",
+                "runtime_config",
+            }.issubset(x["name"] for x in i.get_columns("app_settings"))
             assert "app_announcements" not in set(i.get_table_names())
             assert not any(
                 t.startswith(("album_share", "gacha_", "trade_", "user_collection"))

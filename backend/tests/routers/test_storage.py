@@ -44,3 +44,14 @@ def test_maintenance_requires_admin_and_explicit_acknowledgment(unauthenticated_
             'root_identity': 'identity', 'confirm_permanent_deletion': False}
     assert unauthenticated_client.post('/api/v1/admin/storage/maintenance/cleanup', json=body).status_code == 401
     assert api_client.post('/api/v1/admin/storage/maintenance/cleanup', json=body).status_code == 422
+
+
+def test_scan_and_ingest_enqueue_jobs_and_return_202(api_client, monkeypatch):
+    scan_mock = AsyncMock(return_value={'status': 'queued'})
+    ingest_mock = AsyncMock(return_value={'status': 'queued'})
+    monkeypatch.setattr(storage.service, 'enqueue_scan_library', scan_mock)
+    monkeypatch.setattr(storage.service, 'enqueue_ingest_library', ingest_mock)
+    assert api_client.post('/api/v1/admin/storage/scan').status_code == 202
+    assert api_client.post('/api/v1/admin/storage/ingest').status_code == 202
+    scan_mock.assert_awaited_once()
+    ingest_mock.assert_awaited_once()

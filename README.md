@@ -98,17 +98,17 @@ Use `docker-compose.selfhost.gpu.yml` (or `docker-compose.prod.yml`) for NVIDIA 
 
 Back up the database, media, deployment configuration and current source revision first. Read release migration notes. The single-owner release requires the explicit owner selection and maintenance-window procedure below before API startup.
 
-For subsequent source-based upgrades, in the installation checkout:
+For subsequent source-based upgrades, in the installation checkout (or simply run `./restart.sh`, which pulls fast-forward commits and rebuilds/stops/restarts `api`, `worker`, and `frontend`):
 
 ```bash
-docker compose -p zukan -f docker-compose.selfhost.yml stop api
+docker compose -p zukan -f docker-compose.selfhost.yml stop api worker
 git pull --ff-only
 docker compose -p zukan -f docker-compose.selfhost.yml build
 docker compose -p zukan -f docker-compose.selfhost.yml up -d --remove-orphans
-docker compose -p zukan -f docker-compose.selfhost.yml logs --tail=100 api
+docker compose -p zukan -f docker-compose.selfhost.yml logs --tail=100 api worker
 ```
 
-Use your actual project name and GPU compose file when applicable. Database migrations run on API startup. Build failures leave the API stopped; fix the build before restarting. No update check, in-app update action, updater sidecar, or automatic deployment remains. `--remove-orphans` removes the old updater container when migrating an existing stack. Never use `down -v` during an upgrade.
+Use your actual project name and GPU compose file when applicable. `docker-compose.selfhost.yml`, `docker-compose.selfhost.gpu.yml`, `docker-compose.prod.yml`, and `docker-compose.nas.yml` run a dedicated `worker` service (handling ML tagging, OCR, CLIP embeddings, ingest/scans, and GPU reservations) alongside a lean `api` container (`EMBEDDED_WORKER=false`). Database migrations run on startup. Build failures leave the services stopped; fix the build before restarting. No update check, in-app update action, updater sidecar, or automatic deployment remains. `--remove-orphans` removes obsolete containers when migrating an existing stack. Never use `down -v` during an upgrade.
 
 **Moving an image-based installation to source:** stop its API and updater using the old compose file; back up its `.env`, compose configuration and data. Clone into a new directory rather than overwriting an existing non-Git installation. Copy the existing `.env` into the checkout. Preserve the old Compose project name (inspect `docker compose ls`) with `-p`; this retains the same named volumes. Port any custom bind mounts, volume names, ports and GPU settings to a local compose override, and use that override consistently. Keep `ZUKAN_LIBRARY_HOST_PATH` for NAS mounts. Update the systemd unit's working directory and compose paths to the checkout, and remove old timers or external Watchtower services you configured yourself. Do not start a second API against the same database. Build the new sources, run the breaking migration preflight below, then start the stack with `--remove-orphans`. Legacy updater scripts and `UPDATER_*`/`WATCHTOWER_*` environment entries can then be deleted.
 

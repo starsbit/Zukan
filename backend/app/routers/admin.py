@@ -1,11 +1,13 @@
+from datetime import datetime, timezone
 import uuid
 from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from backend.app.config import get_runtime_config, update_runtime_config
+from backend.app.config import get_runtime_config
 from backend.app.database import get_db
 from backend.app.errors.error import AppError
 from backend.app.errors.tagger import tagger_switch_unavailable
-from backend.app.ml.tagger import tagger
+from backend.app.models.background_jobs import BackgroundJobType
+from backend.app.repositories.background_jobs import BackgroundJobRepository
 from backend.app.routers.deps import admin_user
 from backend.app.schemas import (
     ADMIN_ERROR_RESPONSES,
@@ -21,7 +23,19 @@ from backend.app.schemas import (
     error_responses,
 )
 from backend.app.services.admin import AdminService
-from backend.app.services.tagger_settings import save_tagger_backend
+from backend.app.services.background_jobs import JOBS_CHANNEL, enqueue_job
+from backend.app.services.events import (
+    EVENT_RELOAD_APP_CONFIG,
+    EVENT_TAGGER_UPDATED,
+    publish_event,
+)
+from backend.app.services.tagger_settings import (
+    build_tagger_status_payload,
+    get_app_settings_row,
+    get_or_create_app_settings,
+    save_runtime_config_overrides,
+    tagger_event_payload,
+)
 from backend.app.utils.rate_limit import rate_limit_store
 
 router = APIRouter(
@@ -40,15 +54,23 @@ async def get_app_config() -> AdminAppConfigRead:
 @router.patch("/app-config", response_model=AdminAppConfigRead)
 async def update_app_config(
     body: AdminAppConfigUpdate,
+    db: AsyncSession = Depends(get_db),
 ) -> AdminAppConfigRead:
-    next_config = update_runtime_config(body.model_dump(exclude_none=True))
+    changes = body.model_dump(exclude_none=True)
+    next_config = await save_runtime_config_overrides(db, changes)
     await rate_limit_store.reset()
+    await BackgroundJobRepository(db).notify_channel(JOBS_CHANNEL, "reload_app_config")
+    await publish_event(db, EVENT_RELOAD_APP_CONFIG, next_config)
+    await db.commit()
     return AdminAppConfigRead(**next_config)
 
 
 @router.get("/tagger", response_model=AdminTaggerStatus)
-async def get_tagger_status() -> AdminTaggerStatus:
-    return AdminTaggerStatus(**tagger.status_payload())
+async def get_tagger_status(
+    db: AsyncSession = Depends(get_db),
+) -> AdminTaggerStatus:
+    row = await get_app_settings_row(db)
+    return AdminTaggerStatus(**build_tagger_status_payload(row))
 
 
 @router.put(
@@ -57,16 +79,42 @@ async def get_tagger_status() -> AdminTaggerStatus:
     status_code=status.HTTP_202_ACCEPTED,
     responses=error_responses(409),
 )
-async def set_tagger(body: AdminTaggerUpdate, response: Response) -> AdminTaggerStatus:
-    if not tagger.can_switch:
+async def set_tagger(
+    body: AdminTaggerUpdate,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+) -> AdminTaggerStatus:
+    row = await get_or_create_app_settings(db, for_update=True)
+    current_payload = build_tagger_status_payload(row)
+    if current_payload["status"] == "loading":
         raise AppError(
             status_code=status.HTTP_409_CONFLICT,
             code=tagger_switch_unavailable,
             detail="The tagger is still loading. Try again when it has finished.",
         )
-    if not tagger.start_switch(body.backend.value, save_tagger_backend):
+    if (
+        body.backend.value == current_payload["active"]
+        and current_payload["status"] == "ready"
+    ):
         response.status_code = status.HTTP_200_OK
-    return AdminTaggerStatus(**tagger.status_payload())
+        return AdminTaggerStatus(**current_payload)
+
+    row.tagger_status = "loading"
+    row.tagger_target_backend = body.backend.value
+    row.tagger_error = None
+    row.tagger_updated_at = datetime.now(timezone.utc)
+    await enqueue_job(
+        db,
+        BackgroundJobType.RELOAD_TAGGER,
+        payload={"backend": body.backend.value},
+        dedupe_key="reload_tagger",
+        priority=20,
+        max_attempts=1,
+    )
+    next_payload = build_tagger_status_payload(row)
+    await publish_event(db, EVENT_TAGGER_UPDATED, tagger_event_payload(row))
+    await db.commit()
+    return AdminTaggerStatus(**next_payload)
 
 
 @router.get("/stats", response_model=AdminStatsResponse)
@@ -121,4 +169,3 @@ async def get_library_classification_metrics(
     return await AdminService(db).get_library_classification_metrics(
         model_version=model_version
     )
-

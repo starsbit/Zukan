@@ -271,6 +271,7 @@ async def test_scoped_media_cookie_lifecycle_and_asset_auth(
     )
     assert setup_res.status_code == 200
     assert "zukan_media_token" in setup_res.cookies
+    assert "zukan_events_token" in setup_res.cookies
     tokens = setup_res.json()
 
     media_file = tmp_path / "pic.webp"
@@ -299,11 +300,28 @@ async def test_scoped_media_cookie_lifecycle_and_asset_auth(
         )
         await db.commit()
 
-    # Scoped media cookie cannot be used as Bearer token on regular API endpoints.
+    # Scoped media and events cookies cannot be used as Bearer token on regular API endpoints.
     media_cookie = setup_res.cookies.get("zukan_media_token")
+    events_cookie = setup_res.cookies.get("zukan_events_token")
     assert media_cookie
+    assert events_cookie
     assert (
         await client.get("/api/v1/me", headers={"Authorization": f"Bearer {media_cookie}"})
+    ).status_code == 401
+    assert (
+        await client.get("/api/v1/me", headers={"Authorization": f"Bearer {events_cookie}"})
+    ).status_code == 401
+    assert (
+        await client.get(
+            f"/api/v1/media/{media_id}/preview",
+            cookies={"zukan_media_token": events_cookie},
+        )
+    ).status_code == 401
+    assert (
+        await client.get(
+            "/api/v1/events",
+            cookies={"zukan_events_token": media_cookie},
+        )
     ).status_code == 401
 
     # Cookie authenticates /api/v1/media/{id}/preview without Bearer header.
@@ -312,7 +330,7 @@ async def test_scoped_media_cookie_lifecycle_and_asset_auth(
     asset_res = await client.get(f"/api/v1/media/{media_id}/preview")
     assert asset_res.status_code == 200
 
-    # POST /auth/media-session requires Bearer access token and refreshes cookie.
+    # POST /auth/media-session requires Bearer access token and refreshes both cookies.
     client.cookies.clear()
     assert (await client.post("/api/v1/auth/media-session")).status_code == 401
     session_res = await client.post("/api/v1/auth/media-session", headers=bearer(tokens))
@@ -320,14 +338,19 @@ async def test_scoped_media_cookie_lifecycle_and_asset_auth(
     assert session_res.headers["cache-control"] == "no-store"
     assert session_res.json()["expires_in"] == settings.access_token_expire_minutes * 60
     assert "zukan_media_token" in session_res.cookies
+    assert "zukan_events_token" in session_res.cookies
 
-    # Logout clears the scoped media cookie and revokes session.
+    # Logout clears both scoped cookies and revokes session.
     logout_res = await client.post(
         "/api/v1/auth/logout", json={"refresh_token": tokens["refresh_token"]}
     )
     assert logout_res.status_code == 204
     assert any(
         "zukan_media_token=" in h and "Max-Age=0" in h
+        for h in logout_res.headers.get_list("set-cookie")
+    )
+    assert any(
+        "zukan_events_token=" in h and "Max-Age=0" in h
         for h in logout_res.headers.get_list("set-cookie")
     )
     assert (

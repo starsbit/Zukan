@@ -102,6 +102,11 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     cors_allowed_origins: list[str] = ["http://localhost:4200", "http://127.0.0.1:4200"]
     app_version: str = "dev"
+    embedded_worker: bool = True
+    job_lease_timeout_seconds: int = 300
+    job_prune_retention_days: int = 7
+    sse_keepalive_seconds: int = 25
+    sse_max_subscribers: int = 64
 
 
     @field_validator('library_mount_path', 'processing_temp_dir', mode='before')
