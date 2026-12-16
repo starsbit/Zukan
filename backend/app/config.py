@@ -83,6 +83,7 @@ class Settings(BaseSettings):
     cobalt_api_url: str = ""
     cobalt_api_key: str = ""
     cobalt_request_timeout_seconds: float = 20.0
+    vxtwitter_api_url: str = "https://api.vxtwitter.com"
     auth_mode: str = "local"
     demo_mode: bool = False
     setup_token: str = ""

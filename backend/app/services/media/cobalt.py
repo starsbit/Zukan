@@ -34,6 +34,9 @@ async def resolve_via_cobalt(url: str) -> list[CobaltMediaItem]:
     except ValueError as exc:
         raise AppError(502, cobalt_resolve_failed, "Cobalt instance returned an invalid response") from exc
 
+    if not isinstance(body, dict):
+        raise AppError(502, cobalt_resolve_failed, "Cobalt instance returned an invalid response")
+
     status = body.get("status")
 
     if status in ("tunnel", "redirect"):

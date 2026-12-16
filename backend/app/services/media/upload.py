@@ -459,8 +459,9 @@ class MediaUploadWorkflow:
         external_refs: list[ExternalRefCreate] | None = None,
     ) -> BatchUploadResponse:
         from backend.app.services.media.cobalt import cobalt_enabled, resolve_via_cobalt
+        from backend.app.services.media.vxtwitter import resolve_via_vxtwitter, twitter_status_path
 
-        resolved_items: list[tuple[str, bool]]
+        resolved_items: list[tuple[str, bool]] = []
         if cobalt_enabled():
             try:
                 resolved_items = [
@@ -468,16 +469,20 @@ class MediaUploadWorkflow:
                 ]
             except AppError as exc:
                 logger.info(
-                    "Cobalt resolution failed, falling back to direct fetch url=%s error=%s",
+                    "Cobalt resolution failed url=%s error=%s",
                     url,
                     exc.detail.get("message")
                     if isinstance(exc.detail, dict)
                     else exc.detail,
                 )
+        if not resolved_items:
+            status_path = twitter_status_path(url)
+            if status_path:
+                resolved_items = [
+                    (media_url, False) for media_url in await resolve_via_vxtwitter(status_path)
+                ]
+            else:
                 resolved_items = [(url, False)]
-        else:
-            resolved_items = [(url, False)]
-        max_size = 10 * 1024**3
         upload_batch = await self._create_upload_batch(
             user, total_items=len(resolved_items)
         )
@@ -550,6 +555,10 @@ class MediaUploadWorkflow:
         if saved is None:
             await self._handle_failed_upload(batch_item, original_name, ctx)
             return
+        if "." not in original_name:
+            extension = saved.path.suffix
+            original_name = original_name[:255 - len(extension)] + extension
+            batch_item.source_filename = original_name
         file_metadata = await run_storage_io(extract_media_metadata, str(saved.path), saved.media_type)
         captured_at = (
             _normalize_utc(captured_at_override)
