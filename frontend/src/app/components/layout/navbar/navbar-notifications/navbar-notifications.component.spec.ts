@@ -10,6 +10,7 @@ import { AuthStore } from '../../../../services/web/auth.store';
 import { NotificationsClientService } from '../../../../services/web/notifications-client.service';
 import { UploadReviewDialogComponent } from '../../upload-status/upload-review-dialog/upload-review-dialog.component';
 import { NavbarNotificationsComponent } from './navbar-notifications.component';
+import { STARTUP_QUIET_MS } from '../../../../services/startup-delay';
 
 describe('NavbarNotificationsComponent', () => {
   const notificationsResponse = {
@@ -92,6 +93,7 @@ describe('NavbarNotificationsComponent', () => {
     await TestBed.configureTestingModule({
       imports: [NavbarNotificationsComponent, NoopAnimationsModule],
       providers: [
+        { provide: STARTUP_QUIET_MS, useValue: 0 },
         { provide: AuthStore, useValue: { isAuthenticated: () => true } },
         {
           provide: NotificationsClientService,
@@ -130,6 +132,7 @@ describe('NavbarNotificationsComponent', () => {
     await TestBed.configureTestingModule({
       imports: [NavbarNotificationsComponent],
       providers: [
+        { provide: STARTUP_QUIET_MS, useValue: 0 },
         { provide: AuthStore, useValue: { isAuthenticated: () => false } },
         { provide: NotificationsClientService, useValue: { list } },
         { provide: ReviewReminderService, useValue: { loadReminder: vi.fn(() => of(null)), dismissReminder: vi.fn() } },
@@ -174,6 +177,7 @@ describe('NavbarNotificationsComponent', () => {
     await TestBed.configureTestingModule({
       imports: [NavbarNotificationsComponent, NoopAnimationsModule],
       providers: [
+        { provide: STARTUP_QUIET_MS, useValue: 0 },
         { provide: AuthStore, useValue: { isAuthenticated: () => true } },
         { provide: NotificationsClientService, useValue: { list, markRead } },
         { provide: ReviewReminderService, useValue: { loadReminder: vi.fn(() => of(null)), dismissReminder: vi.fn() } },
@@ -203,6 +207,7 @@ describe('NavbarNotificationsComponent', () => {
     await TestBed.configureTestingModule({
       imports: [NavbarNotificationsComponent, NoopAnimationsModule],
       providers: [
+        { provide: STARTUP_QUIET_MS, useValue: 0 },
         { provide: AuthStore, useValue: { isAuthenticated: () => true } },
         { provide: NotificationsClientService, useValue: { list, markRead: vi.fn(), acceptInvite: vi.fn(), rejectInvite: vi.fn() } },
         { provide: ReviewReminderService, useValue: { loadReminder, dismissReminder: vi.fn() } },

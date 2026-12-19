@@ -19,6 +19,7 @@ async def test_create_upload_batch_sets_running_fields(fake_db, stub_query, user
     assert batch.total_items == 3
 
 @pytest.mark.asyncio
+@patch("backend.app.services.media.upload.prepare_uploads", new=AsyncMock(return_value=[None] * 1))
 async def test_run_coordinates_batch_lifecycle(fake_db, stub_query, user):
     post = SimpleNamespace(dispatch=AsyncMock())
     workflow = MediaUploadWorkflow(db=fake_db, query=stub_query, tags_repo=SimpleNamespace(set_media_tag_links=AsyncMock()), post_processor=post)
@@ -42,6 +43,7 @@ async def test_run_coordinates_batch_lifecycle(fake_db, stub_query, user):
     fake_db.commit.assert_awaited()
 
 @pytest.mark.asyncio
+@patch("backend.app.services.media.upload.prepare_uploads", new=AsyncMock(return_value=[None] * 2))
 async def test_run_applies_per_file_captured_at_values(fake_db, stub_query, user):
     workflow = MediaUploadWorkflow(db=fake_db, query=stub_query, tags_repo=SimpleNamespace(set_media_tag_links=AsyncMock()), post_processor=SimpleNamespace(dispatch=AsyncMock()))
     workflow._create_upload_batch = AsyncMock(return_value=ImportBatch(type=BatchType.upload, status=BatchStatus.running, total_items=2))
@@ -59,6 +61,7 @@ async def test_run_applies_per_file_captured_at_values(fake_db, stub_query, user
     assert observed_overrides == [per_file_1, per_file_2]
 
 @pytest.mark.asyncio
+@patch("backend.app.services.media.upload.prepare_uploads", new=AsyncMock(return_value=[None] * 2))
 async def test_run_applies_per_file_external_refs(fake_db, stub_query, user):
     workflow = MediaUploadWorkflow(db=fake_db, query=stub_query, tags_repo=SimpleNamespace(set_media_tag_links=AsyncMock()), post_processor=SimpleNamespace(dispatch=AsyncMock()))
     workflow._create_upload_batch = AsyncMock(return_value=ImportBatch(type=BatchType.upload, status=BatchStatus.running, total_items=2))

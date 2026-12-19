@@ -232,6 +232,34 @@ describe('authInterceptor', () => {
     );
   });
 
+  it('adopts tokens another tab rotated instead of spending the old refresh token', () => {
+    authStore.setTokens({ access_token: 'old-at', refresh_token: 'old-rt', token_type: 'bearer' }, true);
+    const ls = TestBed.inject(LOCAL_STORAGE);
+    http.get('/api/v1/me').subscribe();
+    ls.setItem('zukan_at', 'other-at');
+    ls.setItem('zukan_rt', 'other-rt');
+
+    httpMock.expectOne('/api/v1/me').flush({}, { status: 401, statusText: 'Unauthorized' });
+
+    httpMock.expectNone('/api/v1/auth/refresh');
+    const retry = httpMock.expectOne('/api/v1/me');
+    expect(retry.request.headers.get('Authorization')).toBe('Bearer other-at');
+    retry.flush({});
+  });
+
+  it('keeps the session when the refresh fails because the server is restarting', () => {
+    const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+    authStore.setTokens({ access_token: 'at', refresh_token: 'rt', token_type: 'bearer' }, true);
+    let status = 0;
+    http.get('/api/v1/me').subscribe({ error: (err) => (status = err.status) });
+    httpMock.expectOne('/api/v1/me').flush({}, { status: 401, statusText: 'Unauthorized' });
+    httpMock.expectOne('/api/v1/auth/refresh').flush({}, { status: 502, statusText: 'Bad Gateway' });
+
+    expect(status).toBe(502);
+    expect(authStore.getRefreshToken()).toBe('rt');
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
   it('non-401 errors pass through without refresh attempt', () => {
     authStore.setTokens({ access_token: 'at', refresh_token: 'rt', token_type: 'bearer' }, false);
     let caughtStatus = 0;

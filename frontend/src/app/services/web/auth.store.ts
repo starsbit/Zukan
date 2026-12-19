@@ -1,4 +1,4 @@
-import { computed, inject, Injectable, InjectionToken, signal } from '@angular/core';
+import { computed, DestroyRef, inject, Injectable, InjectionToken, signal } from '@angular/core';
 import { BehaviorSubject } from 'rxjs';
 import { TokenResponse } from '../../models/auth';
 
@@ -35,10 +35,23 @@ export class AuthStore {
   readonly refreshResult$ = new BehaviorSubject<RefreshResult | null>(null);
 
   constructor() {
-    const at = this.ls.getItem(AT_KEY) ?? this.ss.getItem(AT_KEY);
-    const rt = this.ls.getItem(RT_KEY) ?? this.ss.getItem(RT_KEY);
-    this._accessToken.set(at);
-    this._refreshToken.set(rt);
+    this.syncFromStorage();
+    const onStorage = (event: StorageEvent): void => {
+      if (event.key === null || event.key === AT_KEY || event.key === RT_KEY) {
+        this.syncFromStorage();
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    inject(DestroyRef).onDestroy(() => window.removeEventListener('storage', onStorage));
+  }
+
+  /**
+   * Re-read the stored tokens. Persisted sessions are shared between tabs and refresh
+   * tokens are single use, so another tab may have rotated (or cleared) them.
+   */
+  syncFromStorage(): void {
+    this._accessToken.set(this.ls.getItem(AT_KEY) ?? this.ss.getItem(AT_KEY));
+    this._refreshToken.set(this.ls.getItem(RT_KEY) ?? this.ss.getItem(RT_KEY));
   }
 
   setTokens(tokens: TokenResponse, persist: boolean): void {

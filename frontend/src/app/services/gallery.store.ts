@@ -146,6 +146,9 @@ export class GalleryStore {
 
   loadInitial(): Observable<{ timeline: MediaTimeline; page: MediaCursorPage | null }> {
     this._loading.set(true);
+    if (this._params().sort_by == null) {
+      return this.loadNewestWithTimeline();
+    }
     return this.loadTimeline().pipe(
       switchMap((timeline) => {
         this._total.set(timeline.buckets.reduce((sum, bucket) => sum + bucket.count, 0));
@@ -165,6 +168,57 @@ export class GalleryStore {
         return throwError(() => err);
       }),
     );
+  }
+
+  /** The newest page does not depend on the timeline, so fetch both at once. */
+  private loadNewestWithTimeline(): Observable<{ timeline: MediaTimeline; page: MediaCursorPage | null }> {
+    return forkJoin({
+      timeline: this.loadTimeline().pipe(
+        tap((timeline) =>
+          this._total.set(timeline.buckets.reduce((sum, bucket) => sum + bucket.count, 0)),
+        ),
+      ),
+      page: this.client
+        .search({
+          ...this._params(),
+          after: undefined,
+          page_size: GalleryStore.MONTH_PAGE_SIZE,
+          include_total: false,
+        })
+        .pipe(
+          tap((page) => {
+            this.replaceMonthsFromPage(page);
+            this._loading.set(false);
+          }),
+        ),
+    }).pipe(
+      tap(({ timeline }) => this.applyTimelineCounts(timeline)),
+      catchError((err) => {
+        this._loading.set(false);
+        return throwError(() => err);
+      }),
+    );
+  }
+
+  /** Months loaded ahead of the timeline get their size, and stop paging once complete. */
+  private applyTimelineCounts(timeline: MediaTimeline): void {
+    const counts = new Map(
+      timeline.buckets.map((bucket) => [this.monthKey(bucket.year, bucket.month), bucket.count]),
+    );
+    this._months.update((months) => {
+      const next = new Map(months);
+      for (const [key, month] of next) {
+        const count = counts.get(key);
+        if (count !== undefined) {
+          next.set(key, {
+            ...month,
+            estimatedCount: count,
+            hasMore: month.hasMore && month.items.length < count,
+          });
+        }
+      }
+      return next;
+    });
   }
 
   loadTimeline(): Observable<MediaTimeline> {
@@ -399,14 +453,50 @@ export class GalleryStore {
     );
   }
 
-  addAcceptedUploads(files: File[], batchId: string, mediaIds: Array<string | null>): void {
-    const accepted = files.map((file, index) =>
-      this.buildOptimisticMedia(file, batchId, mediaIds[index] ?? null),
+  /** Show local files right away, before the server has received them. */
+  addPendingUploads(files: File[], requestId: string): void {
+    const pending = files.map((file) => this.buildOptimisticMedia(file, requestId, null));
+    this._optimisticItems.update((items) => [...pending, ...items]);
+  }
+
+  removePendingUploads(requestId: string): void {
+    this.dropOptimisticItems(
+      this._optimisticItems()
+        .filter((item) => item.client_batch_id === requestId)
+        .map((item) => item.id),
     );
+  }
+
+  /** Accepted uploads take over the local preview of their pending card, so it does not flicker. */
+  addAcceptedUploads(
+    files: File[],
+    batchId: string,
+    mediaIds: Array<string | null>,
+    requestId: string | null = null,
+  ): void {
+    const pendingUrls = new Map<string, string | null>();
+    for (const item of this._optimisticItems()) {
+      if (requestId !== null && item.client_batch_id === requestId) {
+        pendingUrls.set(item.id, item.client_preview_url ?? null);
+      }
+    }
+    const accepted = files.map((file, index) => {
+      const pendingId = this.optimisticId(file, requestId ?? '');
+      const url = pendingUrls.get(pendingId);
+      pendingUrls.delete(pendingId);
+      return this.buildOptimisticMedia(file, batchId, mediaIds[index] ?? null, url);
+    });
+    for (const url of pendingUrls.values()) {
+      if (url) {
+        URL.revokeObjectURL(url);
+      }
+    }
 
     this._optimisticItems.update((items) => {
-      const existingIds = new Set(items.map((item) => item.id));
-      return [...accepted.filter((item) => !existingIds.has(item.id)), ...items];
+      const remaining =
+        requestId === null ? items : items.filter((item) => item.client_batch_id !== requestId);
+      const existingIds = new Set(remaining.map((item) => item.id));
+      return [...accepted.filter((item) => !existingIds.has(item.id)), ...remaining];
     });
   }
 
@@ -555,11 +645,20 @@ export class GalleryStore {
     this._timelineLoading.set(false);
   }
 
-  private buildOptimisticMedia(file: File, batchId: string, mediaId: string | null): MediaRead {
+  private optimisticId(file: File, batchId: string): string {
+    return `optimistic:${batchId}:${file.name}:${file.lastModified}:${file.size}`;
+  }
+
+  private buildOptimisticMedia(
+    file: File,
+    batchId: string,
+    mediaId: string | null,
+    previewUrl?: string | null,
+  ): MediaRead {
     const mediaType = this.mediaTypeFromFile(file);
 
     return {
-      id: mediaId ?? `optimistic:${batchId}:${file.name}:${file.lastModified}:${file.size}`,
+      id: mediaId ?? this.optimisticId(file, batchId),
       filename: file.name,
       original_filename: file.name,
       media_type: mediaType,
@@ -587,9 +686,10 @@ export class GalleryStore {
       ocr_text: null,
       is_favorited: false,
       client_preview_url:
-        mediaType === MediaType.IMAGE || mediaType === MediaType.GIF
+        previewUrl ??
+        (mediaType === MediaType.IMAGE || mediaType === MediaType.GIF
           ? URL.createObjectURL(file)
-          : null,
+          : null),
       client_is_optimistic: true,
       client_batch_id: batchId,
       client_source_filename: file.name,

@@ -26,6 +26,7 @@ import {
   NotificationRead,
   NotificationType,
 } from '../../../../models/notifications';
+import { injectAfterStartup } from '../../../../services/startup-delay';
 import { ReviewReminderService } from '../../../../services/review-reminder.service';
 import { UploadReviewDialogComponent } from '../../upload-status/upload-review-dialog/upload-review-dialog.component';
 import { AuthStore } from '../../../../services/web/auth.store';
@@ -58,6 +59,8 @@ export class NavbarNotificationsComponent implements OnInit {
   private readonly reviewReminderService = inject(ReviewReminderService);
   private readonly dialog = inject(MatDialog);
 
+  private readonly afterStartup = injectAfterStartup();
+
   readonly notifications = signal<NotificationRead[]>([]);
   readonly loading = signal(false);
   readonly error = signal(false);
@@ -72,7 +75,9 @@ export class NavbarNotificationsComponent implements OnInit {
       return;
     }
 
-    this.loadNotifications();
+    this.afterStartup()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => this.loadNotifications());
   }
 
   loadNotifications(): void {

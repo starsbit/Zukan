@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 import logging
 import subprocess
@@ -59,10 +60,11 @@ def generate_preview_and_color(
     file_id: uuid.UUID,
     max_edge: int = 960,
     quality: int = 82,
+    decoded: PILImage.Image | None = None,
 ) -> tuple[str | None, int | None, int | None, str | None]:
     dest = preview_path(file_id)
     try:
-        with PILImage.open(source_path) as raw_img:
+        with _opened(source_path, decoded) as raw_img:
             img = ImageOps.exif_transpose(raw_img)
             dominant_color = extract_dominant_color(img)
             has_alpha = img.mode in ("RGBA", "LA", "PA") or (
@@ -98,9 +100,13 @@ def generate_media_assets(
     resolved_id = file_id or uuid.UUID(Path(filepath).stem)
     source = Path(filepath)
     if media_type == MediaType.IMAGE:
-        thumb = _generate_square_thumbnail(source, thumbnail_path(resolved_id))
+        # Decoding dominates for large images, so both sizes share one decode.
+        decoded = _decode_image(source)
+        thumb = _generate_square_thumbnail(
+            source, thumbnail_path(resolved_id), decoded=decoded
+        )
         preview_key, preview_w, preview_h, color = generate_preview_and_color(
-            source, resolved_id
+            source, resolved_id, decoded=decoded
         )
         return GeneratedMediaAssets(
             poster_path=None,
@@ -168,9 +174,26 @@ def get_media_dimensions(filepath: str) -> tuple[int, int] | None:
     return metadata.width, metadata.height
 
 
-def _generate_square_thumbnail(source_path: Path, thumb_path: Path) -> Path | None:
+def _decode_image(source_path: Path) -> PILImage.Image | None:
     try:
-        with PILImage.open(source_path) as img:
+        # Not closed here: load() releases the file, and a copy would lose format metadata.
+        img = PILImage.open(source_path)
+        img.load()
+        return img
+    except Exception:
+        # The generators open the file themselves and report what is wrong with it.
+        return None
+
+
+def _opened(source_path: Path, decoded: PILImage.Image | None):
+    return nullcontext(decoded) if decoded is not None else PILImage.open(source_path)
+
+
+def _generate_square_thumbnail(
+    source_path: Path, thumb_path: Path, *, decoded: PILImage.Image | None = None
+) -> Path | None:
+    try:
+        with _opened(source_path, decoded) as img:
             if img.mode != "RGB":
                 img = img.convert("RGB")
             size = settings.thumbnail_size

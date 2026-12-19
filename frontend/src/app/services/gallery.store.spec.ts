@@ -169,25 +169,38 @@ describe('GalleryStore', () => {
   });
 
   describe('loadInitial()', () => {
-    it('loads timeline and only the newest month page', () => {
+    it('loads the newest page at the same time as the timeline', () => {
       store.loadInitial().subscribe();
 
-      http.expectOne(r => r.url === '/api/v1/media/timeline').flush({
+      const timeline = http.expectOne(r => r.url === '/api/v1/media/timeline');
+      const req = http.expectOne(r => r.url === '/api/v1/media/search');
+      expect(req.request.params.has('captured_month')).toBe(false);
+      expect(req.request.params.get('page_size')).toBe('160');
+      expect(req.request.params.get('include_total')).toBe('false');
+      req.flush(makePage(
+        [makeMedia('m1', '2026-03-05T12:00:00Z'), makeMedia('m2', '2026-02-05T12:00:00Z')], true, 'cur1', null,
+      ));
+      expect(store.items().map((item) => item.id)).toEqual(['m1', 'm2']);
+      expect(store.loading()).toBe(false);
+
+      timeline.flush({
         buckets: [
-          { year: 2026, month: 3, count: 220 },
+          { year: 2026, month: 3, count: 1 },
           { year: 2026, month: 2, count: 180 },
         ],
       });
-      const req = http.expectOne(r => r.url === '/api/v1/media/search');
-      expect(req.request.params.get('captured_year')).toBe('2026');
-      expect(req.request.params.get('captured_month')).toBe('3');
-      expect(req.request.params.get('page_size')).toBe('160');
-      expect(req.request.params.get('include_total')).toBe('false');
-      req.flush(makePage([makeMedia('m1')], true, 'cur1', null));
+      expect(store.total()).toBe(181);
+      expect(store.monthMap().get('2026-03')?.hasMore).toBe(false);
+      expect(store.monthMap().get('2026-02')).toMatchObject({ hasMore: true, estimatedCount: 180, cursor: 'cur1' });
+    });
 
-      expect(store.items().map((item) => item.id)).toEqual(['m1']);
-      expect(store.total()).toBe(400);
-      expect(store.monthMap().has('2026-02')).toBe(false);
+    it('waits for the timeline when a custom sort is active', () => {
+      store.setParams({ sort_by: 'filename' });
+      store.loadInitial().subscribe();
+      http.expectOne(r => r.url === '/api/v1/media/timeline').flush({ buckets: [{ year: 2026, month: 3, count: 2 }] });
+      const req = http.expectOne(r => r.url === '/api/v1/media/search');
+      expect(req.request.params.get('captured_month')).toBe('3');
+      req.flush(makePage([makeMedia('m1')]));
     });
 
     it('loads a jumped month directly without fetching intervening months', () => {
@@ -397,6 +410,29 @@ describe('GalleryStore', () => {
       expect(store.items()[0].thumbnail_status).toBe(ProcessingStatus.PENDING);
       expect(store.items()[0].client_is_optimistic).toBe(true);
       expect(store.items()[0].client_preview_url).toMatch(/^blob:/);
+    });
+
+    it('shows a local card before the upload finishes and keeps its preview afterwards', () => {
+      const create = vi.spyOn(URL, 'createObjectURL').mockImplementation((f) => `blob:${(f as File).name}`);
+      const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+      const ok = new File(['a'], 'ok.png', { type: 'image/png' });
+      const duplicate = new File(['b'], 'dup.png', { type: 'image/png' });
+
+      store.addPendingUploads([ok, duplicate], 'request-1');
+      expect(store.items()).toHaveLength(2);
+
+      store.addAcceptedUploads([ok], 'b1', ['m9'], 'request-1');
+      expect(store.items()).toHaveLength(1);
+      expect(store.items()[0]).toMatchObject({ id: 'm9', client_preview_url: 'blob:ok.png' });
+      expect(create).toHaveBeenCalledTimes(2);
+      expect(revoke).toHaveBeenCalledTimes(1);
+      expect(revoke).toHaveBeenCalledWith('blob:dup.png');
+
+      store.addPendingUploads([duplicate], 'request-2');
+      store.removePendingUploads('request-2');
+      expect(store.items().map((item) => item.id)).toEqual(['m9']);
+      create.mockRestore();
+      revoke.mockRestore();
     });
 
     it('classifies newly supported video extensions as video even without a browser MIME type', () => {

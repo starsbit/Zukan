@@ -98,6 +98,9 @@ class MediaQueryService:
     async def get_media_by_id(self, media_id: uuid.UUID) -> Media | None:
         return await self._media_repo.get_by_id(media_id)
 
+    async def get_existing_sha256(self, hashes: list[str]) -> set[str]:
+        return await self._media_repo.get_existing_sha256(hashes)
+
     async def get_media_by_sha256(self, sha256: str) -> Media | None:
         return await self._media_repo.get_by_sha256(sha256)
 

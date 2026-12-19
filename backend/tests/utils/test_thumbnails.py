@@ -177,3 +177,36 @@ def test_generate_media_assets_for_image_and_gif(tmp_path, monkeypatch):
     assert assets.preview_path is not None and assets.preview_path.endswith(".webp")
     assert (assets.preview_width, assets.preview_height) == (40, 20)
     assert assets.dominant_color is not None and assets.dominant_color.startswith("#")
+
+
+def test_image_assets_share_one_decode(tmp_path, monkeypatch):
+    from backend.app.config import settings
+    from backend.app.utils import thumbnails
+
+    monkeypatch.setattr(settings, "storage_dir", tmp_path)
+    monkeypatch.setattr(settings, "library_paths_relative", True)
+    monkeypatch.setattr(settings, "generated_files_dir", ".zukan")
+    mid = uuid.uuid4()
+    source = tmp_path / f"{mid.hex}.jpg"
+    exif = Image.Exif()
+    exif[0x0112] = 6  # rotated by 90 degrees
+    Image.new("RGB", (200, 100), "red").save(source, exif=exif)
+    opened = []
+    real_open = thumbnails.PILImage.open
+    monkeypatch.setattr(
+        thumbnails.PILImage, "open", lambda p, *a, **k: opened.append(p) or real_open(p, *a, **k)
+    )
+    assets = generate_media_assets(str(source), MediaType.IMAGE, mid)
+    assert opened == [source]
+    assert assets.thumbnail_path and assets.preview_path
+    assert (assets.preview_width, assets.preview_height) == (100, 200)
+
+
+def test_undecodable_image_yields_no_assets(tmp_path, monkeypatch):
+    from backend.app.config import settings
+
+    monkeypatch.setattr(settings, "storage_dir", tmp_path)
+    broken = tmp_path / f"{uuid.uuid4().hex}.png"
+    broken.write_bytes(b"not an image")
+    assets = generate_media_assets(str(broken), MediaType.IMAGE)
+    assert assets.thumbnail_path is None and assets.preview_path is None

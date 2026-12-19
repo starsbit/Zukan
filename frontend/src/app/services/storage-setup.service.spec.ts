@@ -7,6 +7,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { StorageSetupService } from './storage-setup.service';
 import { UserStore } from './user.store';
 import { StorageClientService } from './web/storage-client.service';
+import { STARTUP_QUIET_MS } from './startup-delay';
 
 const admin = { id: 'admin-id' };
 describe('StorageSetupService', () => {
@@ -25,6 +26,7 @@ describe('StorageSetupService', () => {
     const getStatus = vi.fn(() => of(responses[Math.min(index++, responses.length - 1)]!));
     TestBed.configureTestingModule({
       providers: [
+        { provide: STARTUP_QUIET_MS, useValue: 0 },
         { provide: UserStore, useValue: { currentUser } },
         { provide: StorageClientService, useValue: { getStatus } },
         { provide: MatDialog, useValue: { open } },

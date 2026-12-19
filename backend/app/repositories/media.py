@@ -33,6 +33,14 @@ class MediaRepository:
             stmt = stmt.where(Media.deleted_at.is_(None))
         return (await self.db.execute(stmt)).scalar_one_or_none()
 
+    async def get_existing_sha256(self, hashes: list[str]) -> set[str]:
+        if not hashes:
+            return set()
+        rows = await self.db.scalars(
+            select(Media.sha256).where(Media.sha256.in_(hashes))
+        )
+        return set(rows)
+
     async def get_by_sha256(self, sha256):
         from sqlalchemy import text
 

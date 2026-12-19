@@ -295,4 +295,13 @@ describe('AuthService', () => {
     vi.advanceTimersByTime(630_000);
     expect(authClient.createMediaSession).toHaveBeenCalledTimes(4);
   });
+
+  it('remembers an SSO login across tabs and restarts', () => {
+    const { service, authStore } = setupAuthService({ authenticated: false });
+    service.exchange('code').subscribe();
+    expect(authStore.setTokens).toHaveBeenCalledWith(
+      expect.objectContaining({ refresh_token: 'oidc-refresh' }),
+      true,
+    );
+  });
 });

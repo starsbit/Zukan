@@ -119,7 +119,7 @@ export class AuthService {
     return this.establish(this.client.demo(), false);
   }
   exchange(code: string) {
-    return this.establish(this.client.exchange(code), false);
+    return this.establish(this.client.exchange(code), true);
   }
   logout(): Observable<void> {
     this.clearMediaSessionState();

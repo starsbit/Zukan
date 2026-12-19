@@ -92,7 +92,7 @@ async def test_handle_existing_media_duplicate_sets_skipped(fake_db, stub_query)
     assert batch_item.status == ItemStatus.skipped
     assert ctx.duplicates == 1
     assert ctx.done_items == 1
-    delete_files.assert_called_once_with("/tmp/new.webp")
+    delete_files.assert_called_once_with("/tmp/new.webp", None, None, None)
     replace_external_refs.assert_not_awaited()
 
 @pytest.mark.asyncio
@@ -129,7 +129,7 @@ async def test_handle_existing_media_restored_replaces_external_refs_when_suppli
             ctx=ctx,
         )
 
-    delete_files.assert_called_once_with("/tmp/new.webp")
+    delete_files.assert_called_once_with("/tmp/new.webp", None, None, None)
     assert old_ref in fake_db.deleted
     external_refs = [item for item in fake_db.added if isinstance(item, MediaExternalRef)]
     assert len(external_refs) == 1

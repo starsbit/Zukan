@@ -157,6 +157,19 @@ async def _serve_media_asset(
 
 
 @router.get(
+    "/asset-session",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Check Media Asset Access",
+    description="Answers 204 when the caller may load media assets. Used by the bundled nginx to serve thumbnails and previews from disk.",
+    responses={204: {"description": "Access granted."}, **error_responses(401)},
+)
+async def check_asset_session(
+    _: User = Depends(get_current_user_for_media_asset),
+) -> None:
+    return None
+
+
+@router.get(
     "/{media_id:uuid}/file",
     summary="Download Original Media",
     description="Download the original uploaded media binary.",

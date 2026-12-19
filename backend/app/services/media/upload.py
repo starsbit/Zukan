@@ -1,6 +1,8 @@
 from __future__ import annotations
 from backend.app.utils.library_paths import stored_path
-from backend.app.storage.io import run_storage_io
+from backend.app.storage.io import run_storage_io, run_storage_read_io
+import asyncio
+import hashlib
 import logging
 import uuid
 from dataclasses import dataclass, field
@@ -71,6 +73,86 @@ def calculate_batch_status(*, total: int, pending: int, processing: int, failed:
     return BatchStatus.done
 
 
+# Files of one batch whose slow part (library write, thumbnails) runs at the same time.
+# Bounded because every slot can hold a fully decoded image.
+PREPARE_CONCURRENCY = 3
+
+
+@dataclass(frozen=True)
+class PreparedUpload:
+    saved: SavedUpload
+    metadata: Any
+    modified_at: datetime
+    assets: Any
+
+
+# Larger files are only hashed while they are written to the library.
+PRECHECK_MAX_BYTES = 64 * 1024 * 1024
+
+
+def _spooled_sha256(upload: UploadFile) -> str | None:
+    if (upload.size or 0) > PRECHECK_MAX_BYTES:
+        return None
+    upload.file.seek(0)
+    digest = hashlib.sha256()
+    while chunk := upload.file.read(1024 * 1024):
+        digest.update(chunk)
+    upload.file.seek(0)
+    return digest.hexdigest()
+
+
+async def prepare_upload(upload: UploadFile, *, with_assets: bool = True) -> PreparedUpload | None:
+    """Store one file and create its thumbnails. Touches no database state.
+
+    Probable duplicates skip the thumbnails; they are created later if needed after all.
+    """
+    saved = await save_upload(upload)
+    if saved is None:
+        return None
+    metadata = await run_storage_io(
+        extract_media_metadata, str(saved.path), saved.media_type
+    )
+    file_mtime = (await run_storage_io(saved.path.stat)).st_mtime
+    assets = None
+    if with_assets:
+        assets = await run_storage_io(
+            generate_media_assets,
+            str(saved.path),
+            saved.media_type,
+            _media_id_for(saved),
+        )
+    return PreparedUpload(
+        saved, metadata, datetime.fromtimestamp(file_mtime, tz=UTC), assets
+    )
+
+
+async def prepare_uploads(
+    files: list[UploadFile], probable_duplicates: frozenset[int] = frozenset()
+) -> list[PreparedUpload | None]:
+    slots = asyncio.Semaphore(PREPARE_CONCURRENCY)
+
+    async def prepare(index: int, upload: UploadFile) -> PreparedUpload | None:
+        async with slots:
+            return await prepare_upload(
+                upload, with_assets=index not in probable_duplicates
+            )
+
+    # Let every file finish before reporting an error: no write may outlive the request.
+    results = await asyncio.gather(
+        *(prepare(index, upload) for index, upload in enumerate(files)),
+        return_exceptions=True,
+    )
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
+    return results
+
+
+def _media_id_for(saved: SavedUpload) -> uuid.UUID:
+    stem = saved.path.stem
+    return uuid.UUID(stem) if len(stem) == 32 else uuid.uuid4()
+
+
 class MediaPostProcessor:
     def __init__(self, processing: MediaProcessingService) -> None:
         self._processing = processing
@@ -112,7 +194,10 @@ class MediaUploadWorkflow:
     ) -> BatchUploadResponse:
         upload_batch = await self._create_upload_batch(user, len(files))
         ctx = UploadBatchContext()
-        for index, upload in enumerate(files):
+        prepared_files = await prepare_uploads(
+            files, await self._probable_duplicates(files)
+        )
+        for index, (upload, prepared) in enumerate(zip(files, prepared_files)):
             per_file_override = captured_at_override
             if captured_at_values and index < len(captured_at_values):
                 per_file_override = captured_at_values[index]
@@ -121,7 +206,8 @@ class MediaUploadWorkflow:
                 per_file_external_refs = external_refs_values[index]
             await self._process_single_upload(
                 upload_batch=upload_batch,
-                upload=upload,
+                original_name=upload.filename or "unknown",
+                prepared=prepared,
                 user=user,
                 tags=tags,
                 captured_at_override=per_file_override,
@@ -143,6 +229,20 @@ class MediaUploadWorkflow:
         )
         return self._build_response(upload_batch, ctx)
 
+    async def _probable_duplicates(self, files: list[UploadFile]) -> frozenset[int]:
+        hashes = [await run_storage_read_io(_spooled_sha256, file) for file in files]
+        seen = await self._query.get_existing_sha256(
+            [digest for digest in hashes if digest]
+        )
+        duplicates = set()
+        for index, digest in enumerate(hashes):
+            if digest is None:
+                continue
+            if digest in seen:
+                duplicates.add(index)
+            seen.add(digest)
+        return frozenset(duplicates)
+
     async def _create_upload_batch(self, user: User, total_items: int) -> ImportBatch:
         now = datetime.now(timezone.utc)
         upload_batch = ImportBatch(
@@ -160,28 +260,27 @@ class MediaUploadWorkflow:
         self,
         *,
         upload_batch: ImportBatch,
-        upload: UploadFile,
+        original_name: str,
+        prepared: PreparedUpload | None,
         user: User,
         tags: list[str] | None,
         captured_at_override: datetime | None,
         external_refs: list[ExternalRefCreate] | None = None,
         ctx: UploadBatchContext,
     ) -> None:
-        original_name = upload.filename or "unknown"
         batch_item = self._new_batch_item(upload_batch.id, original_name)
-        saved = await save_upload(upload)
-        if saved is None:
+        if prepared is None:
             logger.warning("Upload file rejected original_name=%s", original_name)
             await self._handle_failed_upload(batch_item, original_name, ctx)
             return
-        file_metadata = await run_storage_io(extract_media_metadata, str(saved.path), saved.media_type)
+        saved = prepared.saved
+        file_metadata = prepared.metadata
         if captured_at_override is not None:
             captured_at = _normalize_utc(captured_at_override)
         elif file_metadata.captured_at:
             captured_at = file_metadata.captured_at
         else:
-            file_mtime = (await run_storage_io(saved.path.stat)).st_mtime
-            captured_at = datetime.fromtimestamp(file_mtime, tz=UTC)
+            captured_at = prepared.modified_at
         existing = await self._query.get_media_by_sha256(saved.sha256)
         if existing is not None:
             logger.info(
@@ -195,6 +294,7 @@ class MediaUploadWorkflow:
                 original_name=original_name,
                 captured_at=captured_at,
                 saved_path=str(saved.path),
+                assets=prepared.assets,
                 tags=tags,
                 external_refs=external_refs,
                 ctx=ctx,
@@ -206,6 +306,7 @@ class MediaUploadWorkflow:
             original_name=original_name,
             saved=saved,
             file_metadata=file_metadata,
+            assets=prepared.assets,
             tags=tags,
             external_refs=external_refs,
             captured_at=captured_at_override or captured_at,
@@ -256,11 +357,18 @@ class MediaUploadWorkflow:
         original_name: str,
         captured_at: datetime,
         saved_path: str,
+        assets: Any = None,
         tags: list[str] | None = None,
         external_refs: list[ExternalRefCreate] | None = None,
         ctx: UploadBatchContext,
     ) -> None:
-        await run_storage_io(delete_media_files, saved_path)
+        await run_storage_io(
+            delete_media_files,
+            saved_path,
+            getattr(assets, "poster_path", None),
+            getattr(assets, "thumbnail_path", None),
+            getattr(assets, "preview_path", None),
+        )
 
         if existing.deleted_at is None:
             batch_item.media_id = existing.id
@@ -336,16 +444,14 @@ class MediaUploadWorkflow:
         tags: list[str] | None,
         captured_at: datetime,
         external_refs: list[ExternalRefCreate] | None = None,
+        assets: Any = None,
         ctx: UploadBatchContext,
     ) -> None:
-        media_id = (
-            uuid.UUID(saved.path.stem)
-            if len(saved.path.stem) == 32
-            else uuid.uuid4()
-        )
-        assets = await run_storage_io(
-            generate_media_assets, str(saved.path), saved.media_type, media_id
-        )
+        media_id = _media_id_for(saved)
+        if assets is None:
+            assets = await run_storage_io(
+                generate_media_assets, str(saved.path), saved.media_type, media_id
+            )
         normalized_tags = normalize_manual_tags(tags) if tags else []
         has_manual_annotations = bool(normalized_tags)
         media = Media(

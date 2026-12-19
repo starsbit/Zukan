@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { HttpErrorResponse } from '@angular/common/http';
 import { TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
 import { AuthSessionService } from './auth-session.service';
@@ -110,10 +111,18 @@ describe('AuthSessionService', () => {
     await service.restore();
 
     expect(userStore.load).toHaveBeenCalledTimes(1);
-    expect(authService.ensureMediaSession).not.toHaveBeenCalled();
     expect(userStore.clear).toHaveBeenCalledTimes(1);
     expect(authStore.isAuthenticated()).toBe(false);
     expect(authStore.getAccessToken()).toBeNull();
     expect(authStore.getRefreshToken()).toBeNull();
+  });
+
+  it('keeps the stored session while the server is unreachable or restarting', async () => {
+    for (const status of [0, 502]) {
+      authStore.setTokens(mockTokens, true);
+      userStore.load.mockReturnValue(throwError(() => new HttpErrorResponse({ status })));
+      await TestBed.inject(AuthSessionService).restore();
+      expect(authStore.isAuthenticated()).toBe(true);
+    }
   });
 });

@@ -448,6 +448,7 @@ export class UploadTrackerService implements OnDestroy {
         bytesTotal: files.reduce((sum, file) => sum + file.size, 0),
       },
     ]);
+    this.galleryStore.addPendingUploads(files, requestId);
     return requestId;
   }
 
@@ -533,6 +534,7 @@ export class UploadTrackerService implements OnDestroy {
       acceptedFiles,
       response.batch_id,
       acceptedResults.map((result) => result.id),
+      requestId,
     );
     this.refreshBatch(response.batch_id);
     this.syncFallbackPolling();
@@ -579,7 +581,13 @@ export class UploadTrackerService implements OnDestroy {
     ]);
   }
 
+  /** Drop local cards of uploads that will not finish (failed, or the page was left). */
+  discardPendingUploads(requestId: string): void {
+    this.galleryStore.removePendingUploads(requestId);
+  }
+
   registerBatchRequestFailed(requestId: string, files: File[], error: string): void {
+    this.discardPendingUploads(requestId);
     const createdAt = new Date().toISOString();
     this.dismissed.set(false);
     this.pendingRequests.update((requests) =>

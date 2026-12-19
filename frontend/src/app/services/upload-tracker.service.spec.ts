@@ -89,6 +89,8 @@ describe('UploadTrackerService', () => {
           provide: GalleryStore,
           useValue: {
             addAcceptedUploads: vi.fn(),
+            addPendingUploads: vi.fn(),
+            removePendingUploads: vi.fn(),
             patchItem: vi.fn(),
             resolveOptimisticMediaId: vi.fn(),
             clearOptimisticItems: vi.fn(),
@@ -246,6 +248,8 @@ describe('UploadTrackerService', () => {
           provide: GalleryStore,
           useValue: {
             addAcceptedUploads: vi.fn(),
+            addPendingUploads: vi.fn(),
+            removePendingUploads: vi.fn(),
             patchItem: vi.fn(),
             resolveOptimisticMediaId: vi.fn(),
             clearOptimisticItems: vi.fn(),
@@ -466,6 +470,8 @@ describe('UploadTrackerService', () => {
           provide: GalleryStore,
           useValue: {
             addAcceptedUploads: vi.fn(),
+            addPendingUploads: vi.fn(),
+            removePendingUploads: vi.fn(),
             patchItem: vi.fn(),
             resolveOptimisticMediaId: vi.fn(),
             clearOptimisticItems: vi.fn(),
@@ -528,6 +534,8 @@ describe('UploadTrackerService', () => {
           provide: GalleryStore,
           useValue: {
             addAcceptedUploads: vi.fn(),
+            addPendingUploads: vi.fn(),
+            removePendingUploads: vi.fn(),
             patchItem: vi.fn(),
             resolveOptimisticMediaId: vi.fn(),
             clearOptimisticItems: vi.fn(),
@@ -560,6 +568,8 @@ describe('UploadTrackerService', () => {
   it('resolves completed media one after another and patches the gallery store', async () => {
     const galleryStore = {
       addAcceptedUploads: vi.fn(),
+      addPendingUploads: vi.fn(),
+      removePendingUploads: vi.fn(),
       patchItem: vi.fn(),
       resolveOptimisticMediaId: vi.fn(),
       clearOptimisticItems: vi.fn(),
@@ -705,7 +715,8 @@ describe('UploadTrackerService', () => {
     expect(galleryStore.addAcceptedUploads).toHaveBeenCalledWith(expect.any(Array), 'b1', [
       'm1',
       'm2',
-    ]);
+    ], 'request-1');
+    expect(galleryStore.addPendingUploads).toHaveBeenCalledWith(expect.any(Array), 'request-1');
     expect(galleryStore.resolveOptimisticMediaId).toHaveBeenNthCalledWith(1, 'b1', 'one.jpg', 'm1');
     expect(galleryStore.resolveOptimisticMediaId).toHaveBeenNthCalledWith(2, 'b1', 'two.jpg', 'm2');
     expect(mediaService.get).toHaveBeenNthCalledWith(1, 'm1');
@@ -725,6 +736,8 @@ describe('UploadTrackerService', () => {
 
     const galleryStore = {
       addAcceptedUploads: vi.fn(),
+      addPendingUploads: vi.fn(),
+      removePendingUploads: vi.fn(),
       patchItem: vi.fn(),
       resolveOptimisticMediaId: vi.fn(),
       clearOptimisticItems: vi.fn(),
@@ -906,6 +919,8 @@ describe('UploadTrackerService', () => {
 
     const galleryStore = {
       addAcceptedUploads: vi.fn(),
+      addPendingUploads: vi.fn(),
+      removePendingUploads: vi.fn(),
       patchItem: vi.fn(),
       resolveOptimisticMediaId: vi.fn(),
       clearOptimisticItems: vi.fn(),
@@ -961,6 +976,8 @@ describe('UploadTrackerService', () => {
   it('reset clears optimistic gallery uploads so they do not leak across account switches', async () => {
     const galleryStore = {
       addAcceptedUploads: vi.fn(),
+      addPendingUploads: vi.fn(),
+      removePendingUploads: vi.fn(),
       patchItem: vi.fn(),
       resolveOptimisticMediaId: vi.fn(),
       clearOptimisticItems: vi.fn(),
@@ -1050,6 +1067,8 @@ describe('UploadTrackerService', () => {
           provide: GalleryStore,
           useValue: {
             addAcceptedUploads: vi.fn(),
+            addPendingUploads: vi.fn(),
+            removePendingUploads: vi.fn(),
             patchItem: vi.fn(),
             resolveOptimisticMediaId: vi.fn(),
             clearOptimisticItems: vi.fn(),
@@ -1152,6 +1171,8 @@ describe('UploadTrackerService', () => {
           provide: GalleryStore,
           useValue: {
             addAcceptedUploads: vi.fn(),
+            addPendingUploads: vi.fn(),
+            removePendingUploads: vi.fn(),
             patchItem: vi.fn(),
             resolveOptimisticMediaId: vi.fn(),
             clearOptimisticItems: vi.fn(),
@@ -1234,6 +1255,8 @@ describe('UploadTrackerService', () => {
           provide: GalleryStore,
           useValue: {
             addAcceptedUploads: vi.fn(),
+            addPendingUploads: vi.fn(),
+            removePendingUploads: vi.fn(),
             patchItem: vi.fn(),
             resolveOptimisticMediaId: vi.fn(),
             clearOptimisticItems: vi.fn(),

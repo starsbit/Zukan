@@ -2,8 +2,9 @@ import { DestroyRef, Injectable, effect, inject } from '@angular/core';
 import { MatDialog, MatDialogRef } from '@angular/material/dialog';
 import { NavigationEnd, Router } from '@angular/router';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
-import { filter, map } from 'rxjs';
+import { filter, map, switchMap } from 'rxjs';
 import { DemoModeService } from './demo-mode.service';
+import { injectAfterStartup } from './startup-delay';
 import { UserStore } from './user.store';
 import { StorageClientService } from './web/storage-client.service';
 import { StorageSetupDialogComponent } from '../components/admin/storage-setup-dialog.component';
@@ -23,6 +24,7 @@ export class StorageSetupService {
     ),
     { initialValue: this.router.url },
   );
+  private readonly afterStartup = injectAfterStartup();
   private requestGeneration = 0;
   private checkedUser: string | null = null;
   private dialogRef: MatDialogRef<StorageSetupDialogComponent> | null = null;
@@ -44,8 +46,11 @@ export class StorageSetupService {
       this.dialogRef = null;
       const generation = ++this.requestGeneration;
       this.checkedUser = user.id;
-      this.storageClient
-        .getStatus()
+      this.afterStartup()
+        .pipe(
+          filter(() => generation === this.requestGeneration),
+          switchMap(() => this.storageClient.getStatus()),
+        )
         .pipe(takeUntilDestroyed(this.destroyRef))
         .subscribe({
           next: (status) => {

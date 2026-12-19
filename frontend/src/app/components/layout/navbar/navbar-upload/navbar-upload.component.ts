@@ -344,6 +344,11 @@ export class NavbarUploadComponent {
               this.snackBar.open(message, 'Close');
               return EMPTY;
             }),
+            finalize(() => {
+              for (const { requestId } of trackedRequests) {
+                this.uploadTracker.discardPendingUploads(requestId);
+              }
+            }),
           );
         }),
         finalize(() => this.loading.set(false)),

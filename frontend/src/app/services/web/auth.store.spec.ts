@@ -98,4 +98,19 @@ describe('AuthStore', () => {
     const store = TestBed.inject(AuthStore);
     expect(store.isPersisted()).toBe(false);
   });
+
+  it('follows token rotation and sign-out in another tab', () => {
+    const store = TestBed.inject(AuthStore);
+    store.setTokens(mockTokens, true);
+    ls.setItem('zukan_at', 'other-at');
+    ls.setItem('zukan_rt', 'other-rt');
+    window.dispatchEvent(new StorageEvent('storage', { key: 'zukan_rt' }));
+    expect(store.getAccessToken()).toBe('other-at');
+    expect(store.getRefreshToken()).toBe('other-rt');
+
+    ls.removeItem('zukan_at');
+    ls.removeItem('zukan_rt');
+    window.dispatchEvent(new StorageEvent('storage', { key: 'zukan_at' }));
+    expect(store.isAuthenticated()).toBe(false);
+  });
 });
