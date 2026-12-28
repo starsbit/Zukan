@@ -81,3 +81,34 @@ async def test_build_download_metadata_collects_tags_entities_refs_albums(db_ses
     assert item["albums"] == ["Fate"]
     assert item["is_nsfw"] is True
     assert meta[bare.id]["tags"] == [] and meta[bare.id]["is_nsfw"] is False
+
+
+@pytest.mark.asyncio
+async def test_album_counts_cover_and_total_ignore_what_is_not_shown(db_session, make_user, make_media):
+    from backend.app.schemas import TagFilterMode
+    from backend.app.services.albums import AlbumService
+
+    viewer = await make_user(show_nsfw=False)
+    cover = await make_media()
+    trashed = await make_media(deleted=True)
+    lewd = await make_media(is_nsfw=True)
+    others = [await make_media() for _ in range(2)]
+    album = Album(name="trip", cover_media_id=cover.id)
+    db_session.add(album)
+    await db_session.flush()
+    for position, media in enumerate([trashed, cover, lewd, *others]):
+        db_session.add(AlbumMedia(album_id=album.id, media_id=media.id, position=position))
+    await db_session.commit()
+
+    service = AlbumService(db_session)
+    assert (await service.album_read(album, viewer)).media_count == 3
+    first = await service.list_album_media(album.id, viewer, None, None, TagFilterMode.AND, None, 2)
+    second = await service.list_album_media(
+        album.id, viewer, None, None, TagFilterMode.AND, first.next_cursor, 2
+    )
+    assert (first.total, second.total) == (3, 3)
+    assert (len(first.items), len(second.items)) == (2, 1)
+
+    # The next cover is one that can be shown, not the trashed first item.
+    await service.remove_media_from_album(album.id, cover.id, viewer)
+    assert album.cover_media_id == lewd.id

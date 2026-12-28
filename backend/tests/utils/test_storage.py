@@ -338,3 +338,16 @@ async def test_nas_upload_uses_share_permissions_without_chmod(tmp_path, monkeyp
     persisted = stored_path(saved.path)
     assert not Path(persisted).is_absolute()
     assert resolve_media_path(persisted).read_bytes() == b"image content"
+
+
+def test_archive_names_never_repeat():
+    from types import SimpleNamespace
+
+    from backend.app.utils.storage import _unique_archive_names
+
+    names = ["a.jpg", "a.jpg", "a_1.jpg", "README", "README", "metadata.json"]
+    rows = [SimpleNamespace(filename=name) for name in names]
+    result = [name for _, name in _unique_archive_names(rows, ("metadata.json",))]
+    assert result == [
+        "a.jpg", "a_1.jpg", "a_1_1.jpg", "README", "README_1", "metadata_1.json"
+    ]

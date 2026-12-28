@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import socket
 from urllib.parse import urlparse
@@ -13,15 +14,24 @@ from backend.app.utils.media_detection import normalize_supported_mime_type
 _USER_AGENT = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
 
 _BLOCKED_NETWORKS = [
+    ipaddress.ip_network("0.0.0.0/8"),
     ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("100.64.0.0/10"),
     ipaddress.ip_network("172.16.0.0/12"),
     ipaddress.ip_network("192.168.0.0/16"),
     ipaddress.ip_network("127.0.0.0/8"),
     ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("::/128"),
     ipaddress.ip_network("::1/128"),
     ipaddress.ip_network("fc00::/7"),
     ipaddress.ip_network("fe80::/10"),
 ]
+
+
+def _is_blocked(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    # ::ffff:127.0.0.1 is 127.0.0.1 written as IPv6
+    addr = getattr(addr, "ipv4_mapped", None) or addr
+    return any(addr in network for network in _BLOCKED_NETWORKS)
 
 
 def _check_ssrf(url: str) -> None:
@@ -39,17 +49,26 @@ def _check_ssrf(url: str) -> None:
             addr = ipaddress.ip_address(addr_str)
         except ValueError:
             continue
-        if any(addr in net for net in _BLOCKED_NETWORKS):
+        if _is_blocked(addr):
             raise AppError(422, ssrf_blocked, f"URL resolves to a blocked address: {addr_str}")
+
+
+async def _check_request(request: httpx.Request) -> None:
+    await asyncio.to_thread(_check_ssrf, str(request.url))
+
 
 async def fetch_url_as_bytes(url: str, *, max_size_bytes: int, trusted: bool = False) -> tuple[bytes, str | None]:
     # trusted=True skips the SSRF guard for URLs we generated ourselves (e.g. a cobalt
     # tunnel URL) rather than raw user input — self-hosted cobalt instances commonly
     # live on a private LAN address, which the guard would otherwise block.
+    # The hook runs for every request, so a public URL cannot redirect to a private one.
+    hooks = {} if trusted else {"request": [_check_request]}
     if not trusted:
-        _check_ssrf(url)
+        await asyncio.to_thread(_check_ssrf, url)
     try:
-        async with httpx.AsyncClient(follow_redirects=True, max_redirects=5, timeout=15.0) as client:
+        async with httpx.AsyncClient(
+            follow_redirects=True, max_redirects=5, timeout=15.0, event_hooks=hooks
+        ) as client:
             async with client.stream("GET", url, headers={"User-Agent": _USER_AGENT}) as response:
                 if response.status_code >= 400:
                     raise AppError(502, url_fetch_failed, f"Remote returned HTTP {response.status_code}")

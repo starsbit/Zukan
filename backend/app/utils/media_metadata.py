@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from PIL import Image as PILImage, ImageSequence
+from PIL import ExifTags, Image as PILImage, ImageSequence
 
 from backend.app.config import settings
 from backend.app.models.media import MediaType
@@ -36,10 +36,11 @@ def _extract_still_image_metadata(filepath: str) -> MediaMetadata:
     try:
         with PILImage.open(filepath) as img:
             captured_at = _extract_still_media_timestamp_from_pillow(img)
+            width, height = _displayed_size(img)
             return MediaMetadata(
                 media_type=MediaType.IMAGE,
-                width=img.width,
-                height=img.height,
+                width=width,
+                height=height,
                 duration_seconds=None,
                 frame_count=1,
                 captured_at=captured_at,
@@ -82,19 +83,46 @@ def _extract_video_metadata(filepath: str) -> MediaMetadata:
             captured_at = _parse_media_timestamp(raw_value)
             if captured_at is not None:
                 break
+    width = _safe_int(video_stream.get("width"))
+    height = _safe_int(video_stream.get("height"))
+    if _is_quarter_turned(video_stream):
+        width, height = height, width
     return MediaMetadata(
         media_type=MediaType.VIDEO,
-        width=_safe_int(video_stream.get("width")),
-        height=_safe_int(video_stream.get("height")),
+        width=width,
+        height=height,
         duration_seconds=duration,
         frame_count=frame_count,
         captured_at=captured_at,
     )
 
 
+def _is_quarter_turned(video_stream: dict) -> bool:
+    """Phones record portrait video as landscape frames plus a rotation."""
+    rotations = [
+        side_data.get("rotation")
+        for side_data in video_stream.get("side_data_list") or []
+        if isinstance(side_data, dict)
+    ]
+    rotation = next((r for r in map(_safe_float, rotations) if r is not None), 0.0)
+    return round(abs(rotation)) % 180 == 90
+
+
+def _displayed_size(img: PILImage.Image) -> tuple[int, int]:
+    """Size after the EXIF orientation is applied, as browsers and previews show it."""
+    try:
+        quarter_turned = img.getexif().get(ExifTags.Base.Orientation) in (5, 6, 7, 8)
+    except Exception:
+        quarter_turned = False
+    return (img.height, img.width) if quarter_turned else (img.width, img.height)
+
+
 def _extract_still_media_timestamp_from_pillow(img: PILImage.Image) -> datetime | None:
     try:
-        exif = img.getexif()
+        base = img.getexif()
+        # Cameras store the original date and the UTC offsets in the Exif sub-IFD;
+        # the top level only has DateTime, which editors overwrite.
+        exif = {**base, **base.get_ifd(ExifTags.IFD.Exif)}
     except Exception:
         exif = {}
     for tag_id, offset_tag_id in ((36867, 36881), (36868, 36882), (306, 36880)):
@@ -124,7 +152,8 @@ def probe_media(source_path: Path) -> dict:
                 "-v",
                 "error",
                 "-show_entries",
-                "stream=codec_type,width,height,nb_frames,duration:format=duration,tags",
+                "stream=codec_type,width,height,nb_frames,duration"
+                ":stream_side_data=rotation:format=duration,tags",
                 "-print_format",
                 "json",
                 str(source_path),

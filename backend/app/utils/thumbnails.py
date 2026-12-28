@@ -193,7 +193,8 @@ def _generate_square_thumbnail(
     source_path: Path, thumb_path: Path, *, decoded: PILImage.Image | None = None
 ) -> Path | None:
     try:
-        with _opened(source_path, decoded) as img:
+        with _opened(source_path, decoded) as raw_img:
+            img = ImageOps.exif_transpose(raw_img)
             if img.mode != "RGB":
                 img = img.convert("RGB")
             size = settings.thumbnail_size

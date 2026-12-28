@@ -184,6 +184,10 @@ class AlbumService:
         if hides_sensitive(user):
             stmt = stmt.where(effective_sensitive_expr().is_(False))
         stmt = media_filters.apply_tag_filters(stmt, tags, exclude_tags, mode)
+        # Counted before the cursor, so every page reports the whole album.
+        total = (
+            await self._db.execute(select(func.count()).select_from(stmt.subquery()))
+        ).scalar_one()
         if after:
             decoded = decode_cursor_typed(after, "int")
             if decoded is not None:
@@ -192,9 +196,6 @@ class AlbumService:
                     (AlbumMedia.position > cursor_pos)
                     | (AlbumMedia.position == cursor_pos) & (Media.id > cursor_id)
                 )
-        total = (
-            await self._db.execute(select(func.count()).select_from(stmt.subquery()))
-        ).scalar_one()
         rows_with_pos = (
             await self._db.execute(
                 stmt.order_by(AlbumMedia.position.asc(), Media.id.asc()).limit(
@@ -248,9 +249,12 @@ class AlbumService:
         if album_media is None:
             raise AppError(status_code=404, code=media_not_in_album, detail="Media not in album")
         await self._db.delete(album_media)
-        if album.cover_media_id == media_id:
+        cover_removed = album.cover_media_id == media_id
+        if cover_removed:
             album.cover_media_id = None
         await self._db.commit()
+        if cover_removed:
+            await self.ensure_cover_media(album)
         logger.info("Removed media from album album_id=%s media_id=%s user_id=%s", album_id, media_id, user.id)
 
     async def get_album_download_media(self, album_id: uuid.UUID, user) -> tuple[Album, list[Media]]:
@@ -310,8 +314,8 @@ class AlbumService:
     async def _build_album_reads(self, albums, user):
         repo = AlbumRepository(self._db)
         ids = [album.id for album in albums]
-        counts = await self._count_media_for_albums(ids)
         hide = {"hide_nsfw": hides_nsfw(user), "hide_sensitive": hides_sensitive(user)}
+        counts = await self._count_media_for_albums(ids, **hide)
         previews = await repo.get_album_preview_media_ids(ids, **hide)
         cover_ids = [a.cover_media_id for a in albums if a.cover_media_id is not None]
         visible_covers = await repo.get_visible_media_ids(cover_ids, **hide)
@@ -332,15 +336,25 @@ class AlbumService:
             for a in albums
         ]
 
-    async def _count_media_for_albums(self, album_ids: list[uuid.UUID]) -> dict[uuid.UUID, int]:
+    async def _count_media_for_albums(
+        self,
+        album_ids: list[uuid.UUID],
+        *,
+        hide_nsfw: bool = False,
+        hide_sensitive: bool = False,
+    ) -> dict[uuid.UUID, int]:
+        """Media per album as `list_album_media` shows it: no trash, nothing hidden."""
         if not album_ids:
             return {}
 
-        rows = (
-            await self._db.execute(
-                select(AlbumMedia.album_id, func.count(AlbumMedia.media_id))
-                .where(AlbumMedia.album_id.in_(album_ids))
-                .group_by(AlbumMedia.album_id)
-            )
-        ).all()
+        stmt = (
+            select(AlbumMedia.album_id, func.count(AlbumMedia.media_id))
+            .join(Media, Media.id == AlbumMedia.media_id)
+            .where(AlbumMedia.album_id.in_(album_ids), Media.deleted_at.is_(None))
+        )
+        if hide_nsfw:
+            stmt = stmt.where(effective_nsfw_expr().is_(False))
+        if hide_sensitive:
+            stmt = stmt.where(effective_sensitive_expr().is_(False))
+        rows = (await self._db.execute(stmt.group_by(AlbumMedia.album_id))).all()
         return {album_id: count for album_id, count in rows}

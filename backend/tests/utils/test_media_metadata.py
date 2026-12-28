@@ -68,3 +68,43 @@ def test_parse_media_timestamp_variants():
     assert _parse_media_timestamp("2024:01:02 03:04:05") is not None
     assert _parse_media_timestamp("2024-01-02T03:04:05Z") is not None
     assert _parse_media_timestamp("bad") is None
+
+
+def _phone_photo(path, *, orientation=6):
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    exif[306] = "2024:05:05 05:05:05"  # DateTime: when it was last edited
+    camera = exif.get_ifd(0x8769)
+    camera[36867] = "2020:01:02 03:04:05"  # DateTimeOriginal
+    camera[36881] = "+08:00"
+    Image.new("RGB", (400, 200), "red").save(path, exif=exif)
+
+
+def test_photo_uses_the_original_date_and_the_displayed_size(tmp_path):
+    path = tmp_path / "phone.jpg"
+    _phone_photo(path)
+    metadata = extract_media_metadata(str(path), MediaType.IMAGE)
+    assert metadata.captured_at.isoformat() == "2020-01-01T19:04:05+00:00"
+    assert (metadata.width, metadata.height) == (200, 400)
+
+    _phone_photo(path, orientation=3)
+    metadata = extract_media_metadata(str(path), MediaType.IMAGE)
+    assert (metadata.width, metadata.height) == (400, 200)
+
+
+def test_rotated_video_uses_the_displayed_size(tmp_path):
+    vpath = tmp_path / "v.mp4"
+    vpath.write_text("x")
+    for side_data, expected in (
+        ([{"rotation": -90}], (1080, 1920)),
+        ([{}, {"rotation": 90}], (1080, 1920)),
+        ([{"rotation": 180}], (1920, 1080)),
+        ([], (1920, 1080)),
+        (None, (1920, 1080)),
+    ):
+        stream = {"codec_type": "video", "width": 1920, "height": 1080, "side_data_list": side_data}
+        with patch(
+            "backend.app.utils.media_metadata.probe_media", return_value={"streams": [stream]}
+        ):
+            metadata = extract_media_metadata(str(vpath), MediaType.VIDEO)
+        assert (metadata.width, metadata.height) == expected
