@@ -27,6 +27,56 @@ SENSITIVE_HINT_TAGS = {
 }
 NON_SERIES_NAMES = {"original"}
 
+# Character tags carry a qualifier in brackets, e.g. saber_(fate). The qualifier is
+# often a short form of the series (fate) or not a series at all (female, 1st_costume).
+# Short forms map to the copyright tag the tagger itself emits.
+SERIES_QUALIFIER_ALIASES = {
+    "fate": "fate_(series)",
+    "re:zero": "re:zero_kara_hajimeru_isekai_seikatsu",
+    "umineko": "umineko_no_naku_koro_ni",
+    "higurashi": "higurashi_no_naku_koro_ni",
+    "air": "air_(visual_novel)",
+    "aria": "aria_(manga)",
+    "maidragon": "kobayashi-san_chi_no_maidragon",
+    "konosuba": "kono_subarashii_sekai_ni_shukufuku_wo!",
+    "danmachi": "dungeon_ni_deai_wo_motomeru_no_wa_machigatteiru_darou_ka",
+    "kancolle": "kantai_collection",
+    "nyaruko-san": "haiyore!_nyaruko-san",
+    "monogatari": "monogatari_(series)",
+    "psg": "panty_&_stocking_with_garterbelt",
+    "nikke": "goddess_of_victory:_nikke",
+    "neptunia": "neptune_(series)",
+    "xenoblade": "xenoblade_chronicles_(series)",
+    "girls'_frontline_2": "girls'_frontline_2:_exilium",
+    "touhou_bougetsushou": "touhou",
+    "alice_in_wonderland": "alice's_adventures_in_wonderland",
+    "cyberpunk": "cyberpunk_(series)",
+}
+NON_SERIES_QUALIFIERS = {
+    "character",
+    "female",
+    "male",
+    "slime",
+    "ghost",
+    "spirit",
+    "goth",
+    "append",
+    "demi-servant",
+    "fairy_tale_character",
+    "magical_girl",
+    "angel's_song",
+}
+_NON_SERIES_QUALIFIER_PATTERN = re.compile(
+    r"^(?:\d+(?:st|nd|rd|th)_costume|(?:first|second|third|final)_ascension|ver\..*)$"
+)
+
+
+def series_name_from_qualifier(qualifier: str) -> str | None:
+    key = qualifier.strip().casefold()
+    if not key or key in NON_SERIES_QUALIFIERS or _NON_SERIES_QUALIFIER_PATTERN.match(key):
+        return None
+    return SERIES_QUALIFIER_ALIASES.get(key, qualifier.strip())
+
 
 class TaggerBackendName(str, enum.Enum):
     wd_v3 = "wd_v3"
@@ -81,12 +131,20 @@ def derive_series_predictions(predictions: list[TagPrediction]) -> list[TagPredi
     for prediction in predictions:
         if prediction.category == 3:
             _store(prediction)
-            continue
+    # When the tagger predicted copyright tags, a character qualifier only raises the
+    # confidence of one of them; otherwise it would add short forms like "fate" next to
+    # "fate_(series)". Without copyright tags (e.g. WD tagger) qualifiers are the only source.
+    known_series = set(series_by_name)
+    for prediction in predictions:
         if prediction.category != 4:
             continue
-        series_name = extract_series_name_from_character_tag(prediction.name)
-        if series_name is not None:
-            _store(TagPrediction(name=series_name, category=3, confidence=prediction.confidence))
+        qualifier = extract_series_name_from_character_tag(prediction.name)
+        series_name = series_name_from_qualifier(qualifier) if qualifier is not None else None
+        if series_name is None:
+            continue
+        if known_series and series_name.casefold() not in known_series:
+            continue
+        _store(TagPrediction(name=series_name, category=3, confidence=prediction.confidence))
 
     return sorted(series_by_name.values(), key=lambda p: p.confidence, reverse=True)
 
