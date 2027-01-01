@@ -1,6 +1,6 @@
 import { inject, Injectable } from '@angular/core';
 import { HttpClient, HttpEvent, HttpParams } from '@angular/common/http';
-import { Observable } from 'rxjs';
+import { concatMap, from, Observable, reduce } from 'rxjs';
 import { API_BASE_URL } from './api.config';
 import {
   MediaCursorPage,
@@ -31,6 +31,16 @@ import { CharacterSuggestion, SeriesSuggestion } from '../../models/tags';
 import { MediaTimeline } from '../../models/timeline';
 import { LookalikeGroupPage, LookalikeKeepResult, StackRead } from '../../models/lookalikes';
 import { normalizeMetadataNameForSubmission } from '../../utils/media-display.utils';
+
+const BULK_CHUNK_SIZE = 500;
+
+function chunkIds(ids: string[]): string[][] {
+  const chunks: string[][] = [];
+  for (let index = 0; index < ids.length; index += BULK_CHUNK_SIZE) {
+    chunks.push(ids.slice(index, index + BULK_CHUNK_SIZE));
+  }
+  return chunks;
+}
 
 export interface MediaListParams {
   state?: MediaListState;
@@ -196,7 +206,9 @@ export class MediaClientService {
   }
 
   batchUpdate(body: MediaBatchUpdate): Observable<BulkResult> {
-    return this.http.patch<BulkResult>(`${this.base}/api/v1/media`, body);
+    return this.inChunks(body, (chunk) =>
+      this.http.patch<BulkResult>(`${this.base}/api/v1/media`, chunk),
+    );
   }
 
   batchUpdateEntities(body: MediaEntityBatchUpdate): Observable<BulkResult> {
@@ -221,11 +233,15 @@ export class MediaClientService {
   }
 
   batchDelete(body: MediaIdsRequest): Observable<BulkResult> {
-    return this.http.post<BulkResult>(`${this.base}/api/v1/media/actions/delete`, body);
+    return this.inChunks(body, (chunk) =>
+      this.http.post<BulkResult>(`${this.base}/api/v1/media/actions/delete`, chunk),
+    );
   }
 
   batchPurge(body: MediaIdsRequest): Observable<BulkResult> {
-    return this.http.post<BulkResult>(`${this.base}/api/v1/media/actions/purge`, body);
+    return this.inChunks(body, (chunk) =>
+      this.http.post<BulkResult>(`${this.base}/api/v1/media/actions/purge`, chunk),
+    );
   }
 
   emptyTrash(): Observable<void> {
@@ -361,9 +377,38 @@ export class MediaClientService {
   }
 
   batchQueueTaggingJobs(body: MediaIdsRequest): Observable<TaggingJobQueuedResponse> {
-    return this.http.post<TaggingJobQueuedResponse>(
-      `${this.base}/api/v1/media/tagging-jobs`,
-      body,
+    if (body.media_ids.length <= BULK_CHUNK_SIZE) {
+      return this.http.post<TaggingJobQueuedResponse>(`${this.base}/api/v1/media/tagging-jobs`, body);
+    }
+    return from(chunkIds(body.media_ids)).pipe(
+      concatMap((ids) =>
+        this.http.post<TaggingJobQueuedResponse>(`${this.base}/api/v1/media/tagging-jobs`, {
+          ...body,
+          media_ids: ids,
+        }),
+      ),
+      reduce((acc, result) => ({ queued: acc.queued + result.queued }), { queued: 0 }),
+    );
+  }
+
+  // The bulk endpoints accept at most BULK_CHUNK_SIZE ids per request (422 above that),
+  // so larger selections go out as consecutive requests and the results are summed.
+  private inChunks<T extends { media_ids: string[] }>(
+    body: T,
+    send: (chunk: T) => Observable<BulkResult>,
+  ): Observable<BulkResult> {
+    if (body.media_ids.length <= BULK_CHUNK_SIZE) {
+      return send(body);
+    }
+    return from(chunkIds(body.media_ids)).pipe(
+      concatMap((ids) => send({ ...body, media_ids: ids })),
+      reduce(
+        (acc, result) => ({
+          processed: acc.processed + result.processed,
+          skipped: acc.skipped + result.skipped,
+        }),
+        { processed: 0, skipped: 0 },
+      ),
     );
   }
 

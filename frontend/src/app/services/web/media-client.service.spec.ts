@@ -370,6 +370,22 @@ describe('MediaClientService', () => {
     req.flush(mock);
   });
 
+  it('batchDelete splits selections over 500 ids into consecutive requests', () => {
+    const ids = Array.from({ length: 1201 }, (_, i) => `m${i}`);
+    let result: unknown;
+
+    service.batchDelete({ media_ids: ids }).subscribe(res => (result = res));
+
+    const sizes: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      const req = http.expectOne('/api/v1/media/actions/delete');
+      sizes.push(req.request.body.media_ids.length);
+      req.flush({ processed: req.request.body.media_ids.length, skipped: 1 });
+    }
+    expect(sizes).toEqual([500, 500, 201]);
+    expect(result).toEqual({ processed: 1201, skipped: 3 });
+  });
+
   it('batchPurge sends POST /api/v1/media/actions/purge', () => {
     const body = { media_ids: ['m1'] };
     const mock = { processed: 1, skipped: 0 };
