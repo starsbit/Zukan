@@ -236,15 +236,15 @@ METADATA_ARCHIVE_NAME = "metadata.json"
 
 
 def _unique_archive_names(rows: list[Media], reserved: tuple[str, ...] = ()):
-    seen: dict[str, int] = {name: 0 for name in reserved}
+    taken = set(reserved)
     for media in rows:
-        name = media.filename
-        if name in seen:
-            seen[name] += 1
-            stem, _, ext = name.rpartition(".")
-            name = f"{stem}_{seen[name]}.{ext}" if ext else f"{name}_{seen[name]}"
-        else:
-            seen[name] = 0
+        original = name = media.filename
+        path = Path(original)
+        number = 0
+        while name in taken:
+            number += 1
+            name = f"{path.stem}_{number}{path.suffix}"
+        taken.add(name)
         yield media, name
 
 

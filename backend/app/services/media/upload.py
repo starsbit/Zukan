@@ -40,6 +40,7 @@ from backend.app.services.relations import RelationService
 from backend.app.utils.media_metadata import extract_media_metadata
 from backend.app.utils.storage import (
     SavedUpload,
+    delete_file,
     delete_media_files,
     save_bytes,
     save_upload,
@@ -109,21 +110,43 @@ async def prepare_upload(upload: UploadFile, *, with_assets: bool = True) -> Pre
     saved = await save_upload(upload)
     if saved is None:
         return None
-    metadata = await run_storage_io(
-        extract_media_metadata, str(saved.path), saved.media_type
-    )
-    file_mtime = (await run_storage_io(saved.path.stat)).st_mtime
-    assets = None
-    if with_assets:
-        assets = await run_storage_io(
-            generate_media_assets,
-            str(saved.path),
-            saved.media_type,
-            _media_id_for(saved),
+    try:
+        metadata = await run_storage_io(
+            extract_media_metadata, str(saved.path), saved.media_type
         )
+        file_mtime = (await run_storage_io(saved.path.stat)).st_mtime
+        assets = None
+        if with_assets:
+            assets = await run_storage_io(
+                generate_media_assets,
+                str(saved.path),
+                saved.media_type,
+                _media_id_for(saved),
+            )
+    except Exception:
+        await _discard_files(saved)
+        raise
     return PreparedUpload(
         saved, metadata, datetime.fromtimestamp(file_mtime, tz=UTC), assets
     )
+
+
+async def _discard_files(saved: SavedUpload, assets: Any = None) -> None:
+    """Remove the files of an upload that will not get a database row."""
+    try:
+        if assets is None:
+            await run_storage_io(delete_file, str(saved.path))
+            return
+        await run_storage_io(
+            delete_media_files,
+            str(saved.path),
+            getattr(assets, "poster_path", None),
+            getattr(assets, "thumbnail_path", None),
+            getattr(assets, "preview_path", None),
+        )
+    except Exception:
+        # The error that ended the upload is the one to report.
+        logger.warning("Could not remove abandoned upload path=%s", saved.path, exc_info=True)
 
 
 async def prepare_uploads(
@@ -142,9 +165,12 @@ async def prepare_uploads(
         *(prepare(index, upload) for index, upload in enumerate(files)),
         return_exceptions=True,
     )
-    for result in results:
-        if isinstance(result, BaseException):
-            raise result
+    error = next((r for r in results if isinstance(r, BaseException)), None)
+    if error is not None:
+        for result in results:
+            if isinstance(result, PreparedUpload):
+                await _discard_files(result.saved, result.assets)
+        raise error
     return results
 
 
@@ -192,6 +218,7 @@ class MediaUploadWorkflow:
         captured_at_values: list[datetime] | None = None,
         external_refs_values: list[list[ExternalRefCreate]] | None = None,
     ) -> BatchUploadResponse:
+        await self._require_album(album_id, user)
         upload_batch = await self._create_upload_batch(user, len(files))
         ctx = UploadBatchContext()
         prepared_files = await prepare_uploads(
@@ -309,7 +336,7 @@ class MediaUploadWorkflow:
             assets=prepared.assets,
             tags=tags,
             external_refs=external_refs,
-            captured_at=captured_at_override or captured_at,
+            captured_at=captured_at,
             ctx=ctx,
         )
 
@@ -567,6 +594,7 @@ class MediaUploadWorkflow:
         from backend.app.services.media.cobalt import cobalt_enabled, resolve_via_cobalt
         from backend.app.services.media.vxtwitter import resolve_via_vxtwitter, twitter_status_path
 
+        await self._require_album(album_id, user)
         resolved_items: list[tuple[str, bool]] = []
         if cobalt_enabled():
             try:
@@ -791,6 +819,14 @@ class MediaUploadWorkflow:
             upload_batch.finished_at = None
         else:
             upload_batch.finished_at = datetime.now(timezone.utc)
+
+    async def _require_album(self, album_id: uuid.UUID | None, user: User) -> None:
+        """Refuse an unknown album before anything is stored, not after."""
+        if album_id is None:
+            return
+        from backend.app.services.albums import AlbumService
+
+        await AlbumService(self._db).require_manual_album_for_edit(album_id, user)
 
     async def _attach_album_if_needed(
         self,

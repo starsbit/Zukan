@@ -107,3 +107,83 @@ async def test_duplicate_removes_its_file_and_thumbnail(
     assert response.duplicates == 2
     assert not late.path.exists() and not early.path.exists()
     assert not prepared_env.exists()
+
+
+@pytest.mark.asyncio
+async def test_failed_batch_leaves_no_files_behind(monkeypatch, tmp_path, prepared_env):
+    async def save(file):
+        if file.filename == "boom":
+            raise OSError("disk")
+        return _saved(tmp_path, file.filename)
+
+    real_metadata = upload.extract_media_metadata
+
+    def metadata(path, media_type):
+        from pathlib import Path
+
+        if Path(path).read_bytes() == b"unreadable":
+            raise ValueError("metadata")
+        return real_metadata(path, media_type)
+
+    monkeypatch.setattr(upload, "save_upload", save)
+    monkeypatch.setattr(upload, "extract_media_metadata", metadata)
+    with pytest.raises((OSError, ValueError)):
+        await upload.prepare_uploads(
+            [SimpleNamespace(filename=n) for n in ("ok", "boom", "unreadable")]
+        )
+    assert [p.name for p in tmp_path.rglob("*") if p.is_file()] == []
+
+
+@pytest.mark.asyncio
+async def test_unknown_album_is_refused_before_anything_is_stored(
+    monkeypatch, fake_db, stub_query, user
+):
+    from backend.app.errors.error import AppError
+    from backend.app.repositories.albums import AlbumRepository
+
+    prepare = AsyncMock()
+    monkeypatch.setattr(upload, "prepare_uploads", prepare)
+    monkeypatch.setattr(AlbumRepository, "get_by_id", AsyncMock(return_value=None))
+    service = upload.MediaUploadService(fake_db, SimpleNamespace(), stub_query)
+    with pytest.raises(AppError) as refused:
+        await service.upload_files(user, [SimpleNamespace(filename="a")], album_id=uuid.uuid4())
+    assert refused.value.status_code == 404
+    prepare.assert_not_awaited()
+    fake_db.commit.assert_not_awaited()
+
+@pytest.mark.asyncio
+async def test_partial_thumbnail_is_removed_on_preview_failure(monkeypatch, tmp_path, prepared_env):
+    from backend.app.utils.storage import thumbnail_path
+
+    saved = _saved(tmp_path, "image")
+    monkeypatch.setattr(upload, "save_upload", AsyncMock(return_value=saved))
+
+    def fail_after_thumbnail(path, media_type, file_id):
+        thumb = thumbnail_path(file_id)
+        thumb.parent.mkdir(parents=True, exist_ok=True)
+        thumb.write_bytes(b"thumbnail")
+        raise OSError("preview write failed")
+
+    monkeypatch.setattr(upload, "generate_media_assets", fail_after_thumbnail)
+    with pytest.raises(OSError, match="preview write failed"):
+        await upload.prepare_upload(SimpleNamespace())
+    assert not any(path.is_file() for path in tmp_path.rglob("*"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("from_url", [False, True])
+async def test_smart_album_refused_before_upload(monkeypatch, fake_db, stub_query, user, from_url):
+    from backend.app.errors.error import AppError
+    from backend.app.repositories.albums import AlbumRepository
+
+    album = SimpleNamespace(smart_query={"tag": ["cat"]})
+    monkeypatch.setattr(AlbumRepository, "get_by_id", AsyncMock(return_value=album))
+    service = upload.MediaUploadService(fake_db, SimpleNamespace(), stub_query)
+    with pytest.raises(AppError) as refused:
+        if from_url:
+            await service.ingest_url(user, "https://example.com/image", album_id=uuid.uuid4())
+        else:
+            await service.upload_files(user, [SimpleNamespace(filename="a")], album_id=uuid.uuid4())
+    assert refused.value.status_code == 422
+    assert fake_db.added == []
+    fake_db.commit.assert_not_awaited()

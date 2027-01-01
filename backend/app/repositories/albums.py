@@ -51,7 +51,8 @@ class AlbumRepository:
         return (
             await self.db.execute(
                 select(AlbumMedia.media_id)
-                .where(AlbumMedia.album_id == album_id)
+                .join(Media, Media.id == AlbumMedia.media_id)
+                .where(AlbumMedia.album_id == album_id, Media.deleted_at.is_(None))
                 .order_by(AlbumMedia.position)
                 .limit(1)
             )

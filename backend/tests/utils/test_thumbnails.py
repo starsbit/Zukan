@@ -210,3 +210,26 @@ def test_undecodable_image_yields_no_assets(tmp_path, monkeypatch):
     broken.write_bytes(b"not an image")
     assets = generate_media_assets(str(broken), MediaType.IMAGE)
     assert assets.thumbnail_path is None and assets.preview_path is None
+
+
+def test_thumbnail_follows_the_exif_orientation(tmp_path, monkeypatch):
+    from backend.app.config import settings
+    from backend.app.utils.library_paths import resolve_media_path
+
+    monkeypatch.setattr(settings, "storage_dir", tmp_path)
+    monkeypatch.setattr(settings, "library_paths_relative", True)
+    monkeypatch.setattr(settings, "generated_files_dir", ".zukan")
+    mid = uuid.uuid4()
+    source = tmp_path / f"{mid.hex}.jpg"
+    picture = Image.new("RGB", (400, 200), "red")
+    picture.paste("blue", (200, 0, 400, 200))  # right half: the bottom once turned
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    picture.save(source, exif=exif, quality=95)
+    assets = generate_media_assets(str(source), MediaType.IMAGE, mid)
+    with Image.open(resolve_media_path(assets.thumbnail_path)) as thumb:
+        size = thumb.width
+        top = thumb.convert("RGB").getpixel((size // 2, 10))
+        bottom = thumb.convert("RGB").getpixel((size // 2, size - 10))
+    assert top[0] > 200 and top[2] < 60
+    assert bottom[2] > 200 and bottom[0] < 60
