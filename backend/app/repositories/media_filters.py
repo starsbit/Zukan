@@ -5,7 +5,8 @@ Its in the repository domain because it relates closely to SQL related logic.
 
 import re
 from datetime import datetime, timedelta, timezone
-from sqlalchemy import extract, func, or_, select
+from sqlalchemy import exists, extract, func, or_, select
+from sqlalchemy.orm import aliased
 from backend.app.config import settings
 from backend.app.models.auth import User
 from backend.app.models.media import Media, MediaTag, MediaType
@@ -76,6 +77,19 @@ def apply_ocr_text_filter(stmt, ocr_text: str | None):
             )
         return stmt.where(exact_match)
     return stmt
+
+
+def stacked_under_active_cover_expr():
+    """True for a stacked variant whose stack cover is still active."""
+    cover = aliased(Media)
+    return exists(
+        select(cover.id).where(cover.id == Media.stack_id, cover.deleted_at.is_(None))
+    )
+
+
+def apply_stack_filter(stmt):
+    """Hide stacked variants; they are reached through their stack's cover."""
+    return stmt.where(or_(Media.stack_id.is_(None), ~stacked_under_active_cover_expr()))
 
 
 def apply_media_type_filters(stmt, media_type_filter: list[str] | None):

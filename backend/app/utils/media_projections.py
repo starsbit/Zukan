@@ -24,9 +24,12 @@ def build_media_read(
     media: Media,
     is_favorited: bool,
     tag_names: list[str] | None = None,
+    stack_count: int = 0,
 ) -> MediaRead:
     return MediaRead(
         id=media.id,
+        stack_id=getattr(media, "stack_id", None),
+        stack_count=stack_count,
         filename=media.filename,
         file_status=getattr(media, "file_status", None) or "available",
         original_filename=media.original_filename,
@@ -61,12 +64,14 @@ def enrich_media(
     rows: list[Media],
     favorited: set[uuid.UUID],
     tag_names_map: dict[uuid.UUID, list[str]] | None = None,
+    stack_counts: dict[uuid.UUID, int] | None = None,
 ) -> list[MediaRead]:
     return [
         build_media_read(
             row,
             row.id in favorited,
             tag_names_map.get(row.id, []) if tag_names_map is not None else None,
+            (stack_counts or {}).get(row.id, 0),
         )
         for row in rows
     ]

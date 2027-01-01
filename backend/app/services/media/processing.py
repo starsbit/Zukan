@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.app.config import settings
 from backend.app.errors.error import AppError
 from backend.app.errors.tags import tagging_job_already_queued
-from backend.app.ml.ocr import TesseractOCR
+from backend.app.ml.ocr import OCR_VERSION, TesseractOCR
 from backend.app.models.auth import User
 from backend.app.models.background_jobs import BackgroundJobType
 from backend.app.services.background_jobs import enqueue_job
@@ -145,6 +145,7 @@ class MediaProcessingService:
             media.ocr_text = await ocr_model.extract_text(
                 media.filepath, media.media_type
             )
+            media.ocr_version = OCR_VERSION
             media.tagging_status = "done"
             media.tagging_error = None
             if isinstance(self._db, AsyncSession):

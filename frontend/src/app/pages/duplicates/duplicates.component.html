@@ -1,0 +1,107 @@
+<zukan-layout>
+  <section class="dup-page__header">
+    <div class="dup-page__copy">
+      <h1>Duplicates &amp; variants</h1>
+      <p>
+        Pictures that look almost the same: the same image saved twice or at another size, and
+        variant sets like the same CG or sprite with another expression. Tick what to keep and
+        trash the rest, stack variants so the gallery shows one card, or mark them as different.
+      </p>
+      @if (totalGroups() > 0) {
+        <p class="dup-page__stats">
+          {{ totalGroups() }} group{{ totalGroups() === 1 ? '' : 's' }} · {{ totalItems() }} pictures
+          @if (pendingFingerprints() > 0) {
+            · {{ pendingFingerprints() }} still being fingerprinted
+          }
+        </p>
+      } @else if (pendingFingerprints() > 0 && !loading()) {
+        <p class="dup-page__stats">
+          {{ pendingFingerprints() }} pictures are still being fingerprinted in the background. Check back later.
+        </p>
+      }
+    </div>
+    <button mat-stroked-button type="button" [disabled]="loading()" (click)="load(true)">
+      <mat-icon aria-hidden="true">refresh</mat-icon>
+      Refresh
+    </button>
+  </section>
+
+  @if (error()) {
+    <p class="dup-page__empty">{{ error() }}</p>
+  }
+
+  @for (group of groups(); track group.key) {
+    <section class="dup-group" [class.dup-group--busy]="busy(group)">
+      <header class="dup-group__header">
+        <span class="dup-group__title">
+          {{ group.items.length }} versions
+          <span class="dup-group__hint">
+            {{ group.same_dimensions ? 'same size' : 'different sizes' }}
+          </span>
+        </span>
+        <span class="dup-group__actions">
+          <button
+            mat-flat-button
+            type="button"
+            [disabled]="busy(group) || keptCount(group) === 0 || trashCount(group) === 0"
+            matTooltip="Trash the unticked copies. Their albums, favorite and sources move to the kept one."
+            (click)="keepSelected(group)"
+          >
+            <mat-icon aria-hidden="true">delete_sweep</mat-icon>
+            Keep {{ keptCount(group) }}, trash {{ trashCount(group) }}
+          </button>
+          <button
+            mat-stroked-button
+            type="button"
+            [disabled]="busy(group)"
+            matTooltip="Keep all as one stack; the first ticked picture becomes the cover."
+            (click)="stack(group)"
+          >
+            <mat-icon aria-hidden="true">layers</mat-icon>
+            Stack
+          </button>
+          <button mat-button type="button" [disabled]="busy(group)" (click)="notDuplicates(group)">
+            Not duplicates
+          </button>
+        </span>
+      </header>
+
+      <div class="dup-group__items">
+        @for (media of group.items; track media.id) {
+          <figure class="dup-item" [class.dup-item--trash]="!isKept(group, media)">
+            <zukan-media-card [media]="media" (activated)="open(media)"></zukan-media-card>
+            <figcaption>
+              <button
+                type="button"
+                class="dup-item__keep"
+                [class.dup-item__keep--on]="isKept(group, media)"
+                [attr.aria-pressed]="isKept(group, media)"
+                (click)="toggleKeep(group, media)"
+              >
+                <mat-icon aria-hidden="true">{{ isKept(group, media) ? 'check_circle' : 'radio_button_unchecked' }}</mat-icon>
+                {{ isKept(group, media) ? 'Keep' : 'Trash' }}
+              </button>
+              <span class="dup-item__meta">{{ describe(media) }}</span>
+              @if (media.id === group.suggested_keep_id) {
+                <span class="dup-item__best">Best copy</span>
+              }
+            </figcaption>
+          </figure>
+        }
+      </div>
+    </section>
+  } @empty {
+    @if (!loading() && !error()) {
+      <p class="dup-page__empty">No look-alikes found.</p>
+    }
+  }
+
+  @if (loading()) {
+    <div class="dup-page__loading"><mat-spinner diameter="36"></mat-spinner></div>
+  } @else if (hasMore()) {
+    <div class="dup-page__more">
+      <button mat-stroked-button type="button" (click)="load()">Show more groups</button>
+    </div>
+  }
+</zukan-layout>
+<router-outlet />

@@ -16,6 +16,7 @@ import {
 import { BatchUploadResponse, TaggingJobQueuedResponse, UrlIngestRequest } from '../models/uploads';
 import { BulkResult, DownloadLinkResponse } from '../models/common';
 import { CharacterSuggestion, SeriesSuggestion } from '../models/tags';
+import { StackRead } from '../models/lookalikes';
 import {
   LibraryClassificationFeedbackBulkCreate,
   LibraryClassificationFeedbackCreate,
@@ -36,6 +37,14 @@ export class MediaService {
 
   getSimilar(id: string, after: string | null = null): Observable<SimilarMediaPage> {
     return this.client.getSimilar(id, after);
+  }
+
+  getStack(id: string): Observable<StackRead> {
+    return this.client.getStack(id);
+  }
+
+  unstack(id: string): Observable<BulkResult> {
+    return this.client.unstack(id);
   }
 
   update(id: string, body: MediaUpdate): Observable<MediaDetail> {

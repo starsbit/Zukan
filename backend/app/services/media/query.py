@@ -218,7 +218,10 @@ class MediaQueryService:
             )
             for entity in media.entities
         ]
-        base = build_media_read(media, is_favorited)
+        stack_counts = await self.get_stack_counts([media.id])
+        base = build_media_read(
+            media, is_favorited, stack_count=stack_counts.get(media.id, 0)
+        )
         return MediaDetail(
             **base.model_dump(),
             tag_details=tag_details,
@@ -358,13 +361,70 @@ class MediaQueryService:
         media_ids = [row.id for row in rows]
         favorite_ids = await self._favorite_repo.get_favorited_ids(media_ids)
         tag_names_map = await self._fetch_tag_names(media_ids)
+        stack_counts = await self.get_stack_counts(media_ids)
         next_cursor = self._build_next_cursor(rows, has_more, sort_by)
         return MediaCursorPage(
             total=total,
             next_cursor=next_cursor,
             has_more=has_more,
             page_size=page_size,
-            items=enrich_media(rows, favorite_ids, tag_names_map),
+            items=enrich_media(rows, favorite_ids, tag_names_map, stack_counts),
+        )
+
+    async def smart_query_stmt(self, user: User, query: Any) -> Select[tuple[Media]]:
+        """Select active media matching a smart album's saved search (SmartAlbumQuery)."""
+        stmt = self._build_base_list_stmt()
+        stmt = await self._apply_common_filters(
+            stmt,
+            user=user,
+            state=MediaListState.ACTIVE,
+            tags=query.tag or None,
+            character_names=query.character_name or None,
+            series_names=query.series_name or None,
+            exclude_tags=query.exclude_tag or None,
+            mode=query.mode,
+            character_mode=query.character_mode,
+            series_mode=query.series_mode,
+            nsfw=query.nsfw,
+            sensitive=query.sensitive,
+            status_filter=query.status,
+            favorited=query.favorited,
+            media_type=[getattr(t, "value", t) for t in query.media_type] or None,
+            album_id=None,
+            ocr_text=query.ocr_text,
+        )
+        metadata = query.metadata_filter()
+        stmt = media_filters.apply_captured_at_filters(stmt, metadata)
+        return media_filters.apply_uploaded_at_filters(stmt, metadata)
+
+    async def list_smart_media(
+        self,
+        user: User,
+        query: Any,
+        *,
+        tags: list[str] | None = None,
+        exclude_tags: list[str] | None = None,
+        mode: TagFilterMode = TagFilterMode.AND,
+        after: str | None = None,
+        page_size: int = 20,
+    ) -> MediaCursorPage:
+        stmt = await self.smart_query_stmt(user, query)
+        stmt = media_filters.apply_tag_filters(stmt, tags, exclude_tags, mode)
+        total = await self._count_total(stmt, True)
+        stmt = self._apply_cursor(stmt, after, query.sort_by, query.sort_order)
+        rows = await self._fetch_page_rows(stmt, page_size, query.sort_by, query.sort_order)
+        has_more = len(rows) > page_size
+        rows = rows[:page_size]
+        media_ids = [row.id for row in rows]
+        favorite_ids = await self._favorite_repo.get_favorited_ids(media_ids)
+        tag_names_map = await self._fetch_tag_names(media_ids)
+        stack_counts = await self.get_stack_counts(media_ids)
+        return MediaCursorPage(
+            total=total,
+            next_cursor=self._build_next_cursor(rows, has_more, query.sort_by),
+            has_more=has_more,
+            page_size=page_size,
+            items=enrich_media(rows, favorite_ids, tag_names_map, stack_counts),
         )
 
     async def get_timeline(
@@ -454,6 +514,8 @@ class MediaQueryService:
         )
         stmt = media_filters.apply_series_name_filter(stmt, series_names, series_mode)
         stmt = media_filters.apply_media_type_filters(stmt, media_type)
+        if state != MediaListState.TRASHED and album_id is None:
+            stmt = media_filters.apply_stack_filter(stmt)
         return media_filters.apply_ocr_text_filter(stmt, ocr_text)
 
     async def list_character_suggestions(
@@ -504,10 +566,12 @@ class MediaQueryService:
         return rows
 
     async def _ensure_album_is_visible(self, user, album_id):
-        if await self._db.get(Album, album_id) is None:
+        album = await self._db.get(Album, album_id)
+        if album is None:
             raise AppError(
                 status_code=404, code=album_not_found, detail="Album not found"
             )
+        return album
 
     def _build_base_list_stmt(self) -> Select[tuple[Media]]:
         return select(Media).options(
@@ -515,6 +579,19 @@ class MediaQueryService:
             defer(Media.review_suggested_series),
             defer(Media.review_suggestions_computed_at),
         )
+
+    async def get_stack_counts(self, media_ids: list[uuid.UUID]) -> dict[uuid.UUID, int]:
+        """Active variants stacked under each of ``media_ids``."""
+        if not media_ids:
+            return {}
+        rows = (
+            await self._db.execute(
+                select(Media.stack_id, func.count(Media.id))
+                .where(Media.stack_id.in_(media_ids), Media.deleted_at.is_(None))
+                .group_by(Media.stack_id)
+            )
+        ).all()
+        return {stack_id: count for stack_id, count in rows}
 
     async def _fetch_tag_names(self, media_ids: list[uuid.UUID]) -> dict[uuid.UUID, list[str]]:
         if not media_ids:
@@ -537,7 +614,16 @@ class MediaQueryService:
         if album_id is None:
             return stmt
 
-        await self._ensure_album_is_visible(user, album_id)
+        album = await self._ensure_album_is_visible(user, album_id)
+        raw_smart_query = getattr(album, "smart_query", None)
+        if raw_smart_query:
+            # Smart albums contain whatever matches their saved search.
+            from backend.app.schemas.albums import SmartAlbumQuery
+
+            matches = (
+                await self.smart_query_stmt(user, SmartAlbumQuery.model_validate(raw_smart_query))
+            ).subquery()
+            return stmt.where(Media.id.in_(select(matches.c.id)))
         return stmt.join(AlbumMedia, AlbumMedia.media_id == Media.id).where(
             AlbumMedia.album_id == album_id,
         )

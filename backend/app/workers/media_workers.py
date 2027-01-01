@@ -67,6 +67,7 @@ from backend.app.storage.filesystem import StorageUnavailable, current_filesyste
 from backend.app.storage.io import run_storage_io, run_storage_read_io
 from backend.app.utils.library_paths import resolve_media_path, stored_path
 from backend.app.utils.memory import release_freed_memory
+from backend.app.workers.backfills import fingerprint_backfill_worker, ocr_refresh_worker
 from backend.app.utils.rate_limit import rate_limit_store
 from backend.app.utils.storage import poster_path
 from backend.app.utils.thumbnails import (
@@ -1303,6 +1304,8 @@ async def start_worker_runtime() -> WorkerRuntime:
     runtime.tasks.append(asyncio.create_task(trash_purge_worker()))
     runtime.tasks.append(asyncio.create_task(failed_tagging_retry_worker()))
     runtime.tasks.append(asyncio.create_task(preview_backfill_worker()))
+    runtime.tasks.append(asyncio.create_task(fingerprint_backfill_worker()))
+    runtime.tasks.append(asyncio.create_task(ocr_refresh_worker(startup_state)))
     runtime.tasks.append(asyncio.create_task(job_reaper_worker(listener)))
 
     logger.info(

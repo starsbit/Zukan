@@ -71,6 +71,14 @@ class MediaMetadataFilter(BaseModel):
 class MediaRead(BaseModel):
     id: uuid.UUID
     file_status: str = "available"
+    stack_id: uuid.UUID | None = Field(
+        default=None,
+        description="Cover of the look-alike stack this media is stacked under, if any.",
+    )
+    stack_count: int = Field(
+        default=0,
+        description="Number of active variants stacked under this media (0 when it is no stack cover).",
+    )
     filename: str
     original_filename: str | None = None
     media_type: MediaType = MediaType.IMAGE

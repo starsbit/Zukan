@@ -60,6 +60,9 @@ async def test_sensitive_gif_import(workflow, user, fake_db):
         })
         http.get(video).respond(content=b"video", headers={"Content-Type": "application/octet-stream"})
         result = await import_post(workflow, user)
+        # Cloudflare in front of vxtwitter blocks browser-looking user agents
+        vx_request, = [call.request for call in http.calls if str(call.request.url) == API]
+        assert "Mozilla" not in vx_request.headers["User-Agent"]
 
     assert result.accepted == 1
     media, = [item for item in fake_db.added if isinstance(item, Media)]

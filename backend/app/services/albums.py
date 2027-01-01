@@ -5,7 +5,12 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from backend.app.errors.error import AppError
-from backend.app.errors.albums import album_empty, album_not_found, media_not_in_album
+from backend.app.errors.albums import (
+    album_empty,
+    album_is_smart,
+    album_not_found,
+    media_not_in_album,
+)
 from backend.app.errors.upload import version_conflict
 from backend.app.models.albums import Album, AlbumMedia
 from backend.app.models.media import Media, MediaTag
@@ -20,8 +25,10 @@ from backend.app.schemas import (
     AlbumUpdate,
     BulkResult,
     MediaCursorPage,
+    SmartAlbumQuery,
     TagFilterMode,
 )
+from backend.app.schemas.bulk import MAX_DOWNLOAD_ITEMS
 from backend.app.utils.media_classification import (
     effective_nsfw_expr,
     effective_sensitive_expr,
@@ -36,6 +43,23 @@ from backend.app.utils.pagination import (
 )
 
 logger = logging.getLogger(__name__)
+
+SMART_PREVIEW_COUNT = 4
+
+
+def smart_query_of(album: Album) -> SmartAlbumQuery | None:
+    raw = getattr(album, "smart_query", None)
+    if not raw or not isinstance(raw, dict):
+        return None
+    return SmartAlbumQuery.model_validate(raw)
+
+
+def _smart_album_error() -> AppError:
+    return AppError(
+        status_code=422,
+        code=album_is_smart,
+        detail="Smart albums fill themselves from their saved search",
+    )
 
 
 class AlbumService:
@@ -59,9 +83,19 @@ class AlbumService:
         return reads[0]
 
     async def create_album(
-        self, user, name: str, description: str | None, is_nsfw: bool = False
+        self,
+        user,
+        name: str,
+        description: str | None,
+        is_nsfw: bool = False,
+        smart_query: SmartAlbumQuery | None = None,
     ) -> AlbumRead:
-        album = Album(name=name, description=description, is_nsfw=is_nsfw)
+        album = Album(
+            name=name,
+            description=description,
+            is_nsfw=is_nsfw,
+            smart_query=smart_query.stored() if smart_query is not None else None,
+        )
         self._db.add(album)
         await self._db.commit()
         await self._db.refresh(album)
@@ -145,8 +179,15 @@ class AlbumService:
             album.description = body.description
         if "is_nsfw" in body.model_fields_set and body.is_nsfw is not None:
             album.is_nsfw = body.is_nsfw
+        if "smart_query" in body.model_fields_set:
+            album.smart_query = (
+                body.smart_query.stored() if body.smart_query is not None else None
+            )
         if "cover_media_id" in body.model_fields_set:
-            if body.cover_media_id is not None:
+            if body.cover_media_id is not None and smart_query_of(album) is not None:
+                if await MediaRepository(self._db).get_by_id(body.cover_media_id) is None:
+                    raise AppError(status_code=422, code=media_not_in_album, detail="Media not found")
+            elif body.cover_media_id is not None:
                 exists = await albums_repo.get_album_media_item(album_id, body.cover_media_id)
                 if exists is None:
                     raise AppError(status_code=422, code=media_not_in_album, detail="Media not in album")
@@ -172,7 +213,18 @@ class AlbumService:
         after: str | None,
         page_size: int,
     ) -> MediaCursorPage:
-        await self.get_album_for_user(album_id, user)
+        album = await self.get_album_for_user(album_id, user)
+        smart = smart_query_of(album)
+        if smart is not None:
+            return await self._smart_query_service().list_smart_media(
+                user,
+                smart,
+                tags=tags,
+                exclude_tags=exclude_tags,
+                mode=mode,
+                after=after,
+                page_size=page_size,
+            )
         stmt = (
             select(Media, AlbumMedia.position)
             .options(selectinload(Media.media_tags).selectinload(MediaTag.tag))
@@ -221,10 +273,16 @@ class AlbumService:
             items=enrich_media(rows, favorites),
         )
 
+    async def require_manual_album_for_edit(self, album_id, user) -> Album:
+        album = await self.get_album_for_user(album_id, user, require_edit=True)
+        if smart_query_of(album) is not None:
+            raise _smart_album_error()
+        return album
+
     async def add_media_to_album(self, album_id: uuid.UUID, media_ids: list[uuid.UUID], user) -> int:
         albums_repo = AlbumRepository(self._db)
         media_repo = MediaRepository(self._db)
-        album = await self.get_album_for_user(album_id, user, require_edit=True)
+        album = await self.require_manual_album_for_edit(album_id, user)
         max_pos = await albums_repo.get_max_position(album_id)
         existing_ids = await albums_repo.get_existing_media_ids(album_id)
         added = 0
@@ -245,6 +303,8 @@ class AlbumService:
 
     async def remove_media_from_album(self, album_id: uuid.UUID, media_id: uuid.UUID, user) -> None:
         album = await self.get_album_for_user(album_id, user, require_edit=True)
+        if smart_query_of(album) is not None:
+            raise _smart_album_error()
         album_media = await AlbumRepository(self._db).get_album_media_item(album_id, media_id)
         if album_media is None:
             raise AppError(status_code=404, code=media_not_in_album, detail="Media not in album")
@@ -259,7 +319,24 @@ class AlbumService:
 
     async def get_album_download_media(self, album_id: uuid.UUID, user) -> tuple[Album, list[Media]]:
         albums_repo = AlbumRepository(self._db)
-        await self.get_album_for_user(album_id, user)
+        album = await self.get_album_for_user(album_id, user)
+        smart = smart_query_of(album)
+        if smart is not None:
+            stmt = await self._smart_query_service().smart_query_stmt(user, smart)
+            rows = list(
+                (
+                    await self._db.execute(
+                        stmt.order_by(Media.captured_at.desc(), Media.id.desc()).limit(
+                            MAX_DOWNLOAD_ITEMS
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if not rows:
+                raise AppError(status_code=404, code=album_empty, detail="Album is empty")
+            return album, rows
         rows = await albums_repo.get_media_for_download(album_id)
         if not rows:
             raise AppError(status_code=404, code=album_empty, detail="Album is empty")
@@ -269,6 +346,8 @@ class AlbumService:
     async def bulk_add_to_album(self, album_id: uuid.UUID, media_ids: list[uuid.UUID], user) -> BulkResult:
         albums_repo = AlbumRepository(self._db)
         album = await self.get_album_for_edit(album_id, user)
+        if smart_query_of(album) is not None:
+            raise _smart_album_error()
         max_pos = await albums_repo.get_max_position(album_id)
         existing_ids = await albums_repo.get_existing_media_ids(album_id)
         valid_ids = await MediaRepository(self._db).get_active_ids(media_ids)
@@ -289,6 +368,8 @@ class AlbumService:
     async def bulk_remove_from_album(self, album_id: uuid.UUID, media_ids: list[uuid.UUID], user) -> BulkResult:
         albums_repo = AlbumRepository(self._db)
         album = await self.get_album_for_edit(album_id, user)
+        if smart_query_of(album) is not None:
+            raise _smart_album_error()
         album_media_items = await albums_repo.get_album_media_items(album_id, media_ids)
         removed_ids = {item.media_id for item in album_media_items}
         cover_removed = album.cover_media_id in removed_ids
@@ -303,7 +384,7 @@ class AlbumService:
         return BulkResult(processed=len(album_media_items), skipped=len(media_ids) - len(album_media_items))
 
     async def ensure_cover_media(self, album: Album) -> None:
-        if album.cover_media_id is not None:
+        if album.cover_media_id is not None or smart_query_of(album) is not None:
             return
         first_id = await AlbumRepository(self._db).get_first_media_id(album.id)
         if first_id:
@@ -317,6 +398,12 @@ class AlbumService:
         hide = {"hide_nsfw": hides_nsfw(user), "hide_sensitive": hides_sensitive(user)}
         counts = await self._count_media_for_albums(ids, **hide)
         previews = await repo.get_album_preview_media_ids(ids, **hide)
+        for album in albums:
+            smart = smart_query_of(album)
+            if smart is not None:
+                counts[album.id], previews[album.id] = await self._smart_count_and_previews(
+                    user, smart
+                )
         cover_ids = [a.cover_media_id for a in albums if a.cover_media_id is not None]
         visible_covers = await repo.get_visible_media_ids(cover_ids, **hide)
         return [
@@ -328,6 +415,7 @@ class AlbumService:
                 cover_media_id=a.cover_media_id if a.cover_media_id in visible_covers else None,
                 preview_media=[AlbumPreviewMedia(id=m) for m in previews.get(a.id, [])],
                 is_nsfw=bool(getattr(a, "is_nsfw", False)),
+                smart_query=getattr(a, "smart_query", None) or None,
                 media_count=counts.get(a.id, 0),
                 version=a.version,
                 created_at=a.created_at,
@@ -335,6 +423,39 @@ class AlbumService:
             )
             for a in albums
         ]
+
+    def _smart_query_service(self):
+        from backend.app.services.media.query import MediaQueryService
+
+        return MediaQueryService(self._db)
+
+    async def _smart_count_and_previews(self, user, smart: SmartAlbumQuery):
+        stmt = await self._smart_query_service().smart_query_stmt(user, smart)
+        # Album cards follow the viewer's NSFW/sensitive preference even when
+        # the saved search explicitly includes such media.
+        if hides_nsfw(user):
+            stmt = stmt.where(effective_nsfw_expr().is_(False))
+        if hides_sensitive(user):
+            stmt = stmt.where(effective_sensitive_expr().is_(False))
+        count = (
+            await self._db.execute(select(func.count()).select_from(stmt.subquery()))
+        ).scalar_one()
+        matches = stmt.subquery()
+        preview_ids = (
+            (
+                await self._db.execute(
+                    select(matches.c.id)
+                    .order_by(
+                        func.coalesce(matches.c.captured_at, matches.c.uploaded_at).desc(),
+                        matches.c.id.desc(),
+                    )
+                    .limit(SMART_PREVIEW_COUNT)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        return int(count or 0), list(preview_ids)
 
     async def _count_media_for_albums(
         self,

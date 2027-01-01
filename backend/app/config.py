@@ -42,8 +42,15 @@ class Settings(BaseSettings):
     tagging_prediction_timeout_seconds: float = 60.0
     failed_tagging_retry_interval_seconds: int = 60 * 60 * 24
     ocr_enabled: bool = True
-    ocr_languages: str = "eng"
-    ocr_tesseract_config: str = "--psm 6"
+    ocr_languages: str = "eng+jpn"
+    ocr_tesseract_config: str = "--psm 11"
+    # Words Tesseract is less sure about than this (0-100) are dropped.
+    ocr_min_confidence: float = 70.0
+    # Results with fewer letters/digits/kana/kanji than this are treated as no text.
+    ocr_min_chars: int = 6
+    # Background re-read of media whose OCR came from an older pipeline.
+    ocr_refresh_enabled: bool = True
+    ocr_refresh_delay_seconds: float = 1.0
     ocr_timeout_seconds: float = 60.0
     ocr_max_chars: int = 4000
     ocr_sample_frames: int = 5
@@ -133,6 +140,8 @@ RUNTIME_CONFIG_FIELDS = {
     "ocr_enabled",
     "ocr_languages",
     "ocr_max_chars",
+    "ocr_min_confidence",
+    "ocr_min_chars",
     "thumbnail_size",
     "trash_purge_interval_seconds",
 }

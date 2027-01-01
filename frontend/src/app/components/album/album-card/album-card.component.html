@@ -30,6 +30,9 @@
 
   <mat-card-content class="album-card__body">
     <div class="album-card__meta">
+      @if (album().smart_query) {
+        <span class="album-card__smart" title="Fills itself from a saved search">Smart</span>
+      }
       @if (album().is_nsfw) {
         <span class="album-card__nsfw">NSFW</span>
       }

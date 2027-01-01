@@ -153,6 +153,9 @@ export class MediaInspectorDialogComponent {
   readonly fallbackSeriesSuggestions = signal<ImportBatchRecommendationSuggestionRead[]>([]);
   readonly relatedPreviewUrls = signal<Record<string, string>>({});
   readonly relatedPreviewFailed = signal<Record<string, boolean>>({});
+  readonly stackItems = signal<MediaRead[]>([]);
+  readonly stackCoverId = signal<string | null>(null);
+  readonly stackPending = signal(false);
   readonly draft = signal<MetadataDraft>(createEmptyMetadataDraft());
 
   readonly tagInputControl = new FormControl('', { nonNullable: true });
@@ -224,6 +227,10 @@ export class MediaInspectorDialogComponent {
   readonly editableCharacters = computed(() => this.draft().characterNames);
   readonly editableSeries = computed(() => this.draft().seriesNames);
   readonly relatedPosts = computed(() => this.detail()?.related_posts ?? []);
+  readonly isStackCover = computed(() => {
+    const cover = this.stackCoverId();
+    return !!cover && cover === this.media().id;
+  });
 
   private loadRequestId = 0;
   private relatedPreviewRequestId = 0;
@@ -741,6 +748,8 @@ export class MediaInspectorDialogComponent {
     this.loadingFile.set(false);
     this.clearFallbackClassificationSuggestions();
     this.clearRelatedPreviews();
+    this.stackItems.set([]);
+    this.stackCoverId.set(null);
 
     const lockedVersion = media.version;
     this.mediaUrl.set(this.mediaService.buildFileUrl(media.id, lockedVersion));
@@ -762,6 +771,7 @@ export class MediaInspectorDialogComponent {
           this.replaceActiveItem(detail);
           this.resetDraftFromMedia(detail);
           this.loadRelatedPreviews(detail.related_posts ?? []);
+          this.loadStack(detail, requestId);
           this.loadingDetail.set(false);
         },
         error: () => {
@@ -850,6 +860,79 @@ export class MediaInspectorDialogComponent {
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe(onResult);
+  }
+
+  stackThumbnailUrl(item: MediaRead): string {
+    return this.mediaService.buildThumbnailUrl(item.id, item.version);
+  }
+
+  stackItemTitle(item: MediaRead): string {
+    return item.original_filename ?? item.filename;
+  }
+
+  openStackItem(item: MediaRead): void {
+    if (item.id === this.media().id) {
+      return;
+    }
+    if (!this.dialogRef) {
+      this.relatedPostSelected.emit(item);
+      return;
+    }
+    const existingIndex = this.items().findIndex((entry) => entry.id === item.id);
+    if (existingIndex >= 0) {
+      this.navigateTo(existingIndex);
+      return;
+    }
+    const nextIndex = this.items().length;
+    this.items.update((items) => [...items, item]);
+    this.navigateTo(nextIndex);
+  }
+
+  unstack(): void {
+    const media = this.media();
+    const unstack = this.mediaService.unstack?.bind(this.mediaService);
+    if (!unstack || this.stackPending()) {
+      return;
+    }
+    const wasCover = this.isStackCover();
+    this.stackPending.set(true);
+    unstack(media.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.stackPending.set(false);
+          this.stackItems.set([]);
+          this.stackCoverId.set(null);
+          this.snackBar.open(
+            wasCover ? 'Stack dissolved. Its variants show up in the gallery again.' : 'Taken out of the stack.',
+            'Close',
+            { duration: 4000 },
+          );
+        },
+        error: () => {
+          this.stackPending.set(false);
+          this.snackBar.open('Could not change the stack.', 'Close', { duration: 4000 });
+        },
+      });
+  }
+
+  private loadStack(detail: MediaDetail, requestId: number): void {
+    const getStack = this.mediaService.getStack?.bind(this.mediaService);
+    if (!getStack || (!detail.stack_id && !(detail.stack_count ?? 0))) {
+      return;
+    }
+    getStack(detail.id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (stack) => {
+          if (requestId !== this.loadRequestId) {
+            return;
+          }
+          this.stackCoverId.set(stack.cover_id);
+          this.stackItems.set(stack.items.length > 1 ? stack.items : []);
+        },
+        error: () => undefined,
+      });
   }
 
   private loadRelatedPreviews(posts: RelatedMediaRead[]): void {

@@ -31,12 +31,25 @@
         </div>
 
         <div class="album-detail__copy">
-          <div class="album-detail__meta"></div>
+          <div class="album-detail__meta">
+            @if (album.smart_query) {
+              <span class="album-detail__smart" title="This album fills itself from a saved search">
+                <mat-icon aria-hidden="true">auto_awesome</mat-icon>
+                Smart album · {{ smartSummary() }}
+              </span>
+            }
+          </div>
           <h1>{{ album.name }}</h1>
           <p>{{ album.description || 'No description yet.' }}</p>
         </div>
 
         <div class="album-detail__actions">
+          @if (album.smart_query) {
+            <button mat-stroked-button type="button" (click)="openSmartSearch()">
+              <mat-icon aria-hidden="true">search</mat-icon>
+              Open as search
+            </button>
+          }
           @if (canEdit()) {
             <button mat-stroked-button type="button" (click)="editThumbnail()">
               <mat-icon aria-hidden="true">image</mat-icon>

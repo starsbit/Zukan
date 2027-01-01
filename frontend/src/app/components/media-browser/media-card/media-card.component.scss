@@ -400,3 +400,15 @@ video.media-card__image {
     padding: 0;
   }
 }
+
+.media-card__badge--stack {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+
+  mat-icon {
+    width: 14px;
+    height: 14px;
+    font-size: 14px;
+  }
+}

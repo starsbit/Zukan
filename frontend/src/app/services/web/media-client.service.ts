@@ -29,6 +29,7 @@ import {
 } from '../../models/processing';
 import { CharacterSuggestion, SeriesSuggestion } from '../../models/tags';
 import { MediaTimeline } from '../../models/timeline';
+import { LookalikeGroupPage, LookalikeKeepResult, StackRead } from '../../models/lookalikes';
 import { normalizeMetadataNameForSubmission } from '../../utils/media-display.utils';
 
 export interface MediaListParams {
@@ -295,6 +296,40 @@ export class MediaClientService {
 
   get(id: string): Observable<MediaDetail> {
     return this.http.get<MediaDetail>(`${this.base}/api/v1/media/${id}`);
+  }
+
+  getLookalikes(offset = 0, limit = 20, maxDistance?: number): Observable<LookalikeGroupPage> {
+    let params = new HttpParams().set('offset', offset).set('limit', limit);
+    if (maxDistance != null) params = params.set('max_distance', maxDistance);
+    return this.http.get<LookalikeGroupPage>(`${this.base}/api/v1/media/lookalikes`, { params });
+  }
+
+  keepLookalikes(keepIds: string[], trashIds: string[]): Observable<LookalikeKeepResult> {
+    return this.http.post<LookalikeKeepResult>(`${this.base}/api/v1/media/lookalikes/keep`, {
+      keep_ids: keepIds,
+      trash_ids: trashIds,
+    });
+  }
+
+  ignoreLookalikes(mediaIds: string[]): Observable<BulkResult> {
+    return this.http.post<BulkResult>(`${this.base}/api/v1/media/lookalikes/ignore`, {
+      media_ids: mediaIds,
+    });
+  }
+
+  createStack(coverId: string, mediaIds: string[]): Observable<StackRead> {
+    return this.http.post<StackRead>(`${this.base}/api/v1/media/stacks`, {
+      cover_id: coverId,
+      media_ids: mediaIds,
+    });
+  }
+
+  getStack(id: string): Observable<StackRead> {
+    return this.http.get<StackRead>(`${this.base}/api/v1/media/${id}/stack`);
+  }
+
+  unstack(id: string): Observable<BulkResult> {
+    return this.http.delete<BulkResult>(`${this.base}/api/v1/media/${id}/stack`);
   }
 
   getSimilar(id: string, after: string | null = null): Observable<SimilarMediaPage> {

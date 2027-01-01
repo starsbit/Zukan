@@ -57,7 +57,9 @@ async def _check_request(request: httpx.Request) -> None:
     await asyncio.to_thread(_check_ssrf, str(request.url))
 
 
-async def fetch_url_as_bytes(url: str, *, max_size_bytes: int, trusted: bool = False) -> tuple[bytes, str | None]:
+async def fetch_url_as_bytes(
+    url: str, *, max_size_bytes: int, trusted: bool = False, user_agent: str = _USER_AGENT
+) -> tuple[bytes, str | None]:
     # trusted=True skips the SSRF guard for URLs we generated ourselves (e.g. a cobalt
     # tunnel URL) rather than raw user input — self-hosted cobalt instances commonly
     # live on a private LAN address, which the guard would otherwise block.
@@ -69,7 +71,7 @@ async def fetch_url_as_bytes(url: str, *, max_size_bytes: int, trusted: bool = F
         async with httpx.AsyncClient(
             follow_redirects=True, max_redirects=5, timeout=15.0, event_hooks=hooks
         ) as client:
-            async with client.stream("GET", url, headers={"User-Agent": _USER_AGENT}) as response:
+            async with client.stream("GET", url, headers={"User-Agent": user_agent}) as response:
                 if response.status_code >= 400:
                     raise AppError(502, url_fetch_failed, f"Remote returned HTTP {response.status_code}")
 

@@ -91,6 +91,19 @@
         }
       </button>
 
+      @if (savableSearch()) {
+        <button
+          mat-icon-button
+          matSuffix
+          type="button"
+          aria-label="Save search as smart album"
+          matTooltip="Save as smart album"
+          (click)="saveAsSmartAlbum()"
+        >
+          <mat-icon>bookmark_add</mat-icon>
+        </button>
+      }
+
       @if (hasSearchValue()) {
         <button mat-icon-button matSuffix type="button" aria-label="Clear search" (click)="clearAll()">
           <mat-icon>close</mat-icon>

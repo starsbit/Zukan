@@ -159,6 +159,36 @@ export class AlbumDetailComponent {
       });
   }
 
+  readonly smartSummary = computed(() => {
+    const query = this.album()?.smart_query;
+    if (!query) {
+      return '';
+    }
+    const parts: string[] = [];
+    const list = (key: string): string[] => {
+      const value = query[key];
+      return Array.isArray(value) ? value.map(String) : value != null ? [String(value)] : [];
+    };
+    parts.push(...list('character_name'), ...list('series_name'), ...list('tag'));
+    parts.push(...list('exclude_tag').map((tag) => `not ${tag}`));
+    if (query['ocr_text']) {
+      parts.push(`text "${query['ocr_text']}"`);
+    }
+    if (query['favorited']) {
+      parts.push('favorites');
+    }
+    const labels = parts.map((part) => part.replace(/_/g, ' '));
+    return labels.length > 0 ? labels.join(', ') : 'saved filters';
+  });
+
+  openSmartSearch(): void {
+    const query = this.album()?.smart_query;
+    if (!query) {
+      return;
+    }
+    void this.router.navigate(['/gallery'], { queryParams: query });
+  }
+
   onHeaderPreviewError(failedUrl: string): void {
     this.headerPreviewUrls.update((urls) => urls.filter((url) => url !== failedUrl));
   }
