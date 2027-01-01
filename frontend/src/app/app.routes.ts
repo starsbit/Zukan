@@ -82,6 +82,13 @@ export const routes: Routes = [
     canActivate: [authGuard],
   },
   {
+    path: 'duplicates',
+    loadComponent: () =>
+      import('./pages/duplicates/duplicates.component').then((m) => m.DuplicatesComponent),
+    canActivate: [authGuard],
+    children: mediaDetailChildren,
+  },
+  {
     path: 'trash',
     loadComponent: () => import('./pages/trash/trash.component').then((m) => m.TrashComponent),
     canActivate: [authGuard],

@@ -564,6 +564,37 @@
           </mat-card-content>
         </mat-card>
 
+        @if (stackItems().length > 1) {
+          <mat-card appearance="outlined">
+            <mat-card-header>
+              <mat-card-title>Stack · {{ stackItems().length }} versions</mat-card-title>
+            </mat-card-header>
+            <mat-card-content>
+              <div class="inspector-stack" aria-label="Stacked versions">
+                @for (item of stackItems(); track item.id) {
+                  <button
+                    type="button"
+                    class="inspector-stack__item"
+                    [class.inspector-stack__item--active]="item.id === media().id"
+                    [attr.aria-label]="'Open ' + stackItemTitle(item)"
+                    [title]="stackItemTitle(item)"
+                    (click)="openStackItem(item)"
+                  >
+                    <img [src]="stackThumbnailUrl(item)" [alt]="stackItemTitle(item)" loading="lazy" />
+                    @if (item.id === stackCoverId()) {
+                      <span class="inspector-stack__cover">Cover</span>
+                    }
+                  </button>
+                }
+              </div>
+              <button mat-stroked-button type="button" [disabled]="stackPending()" (click)="unstack()">
+                <mat-icon aria-hidden="true">layers_clear</mat-icon>
+                {{ isStackCover() ? 'Unstack all' : 'Take out of stack' }}
+              </button>
+            </mat-card-content>
+          </mat-card>
+        }
+
         @if (!pageScrollEnabled() && relatedPosts().length > 0) {
           <mat-card appearance="outlined">
             <mat-card-header>

@@ -50,6 +50,15 @@
     }
 
     <div class="media-card__badge-stack media-card__badge-stack--left">
+      @if ((media().stack_count ?? 0) > 0) {
+        <span
+          class="media-card__badge media-card__badge--stack"
+          [attr.aria-label]="'Stack of ' + ((media().stack_count ?? 0) + 1) + ' versions'"
+          [title]="'Stack of ' + ((media().stack_count ?? 0) + 1) + ' versions'"
+        >
+          <mat-icon aria-hidden="true">layers</mat-icon>{{ (media().stack_count ?? 0) + 1 }}
+        </span>
+      }
       @if (media().file_status === 'missing') {
         <span class="media-card__badge">File missing</span>
       }

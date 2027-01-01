@@ -56,6 +56,7 @@ export class SidebarComponent {
       items: [
         { icon: 'collections_bookmark', label: 'Album', path: '/album' },
         { icon: 'sell', label: 'Tags', path: '/tags' },
+        { icon: 'filter_none', label: 'Duplicates', path: '/duplicates' },
         { icon: 'delete_outline', label: 'Trash', path: '/trash' },
       ],
     },

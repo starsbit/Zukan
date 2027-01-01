@@ -65,6 +65,10 @@ export interface TagWithConfidence {
 export interface MediaRead {
   id: string;
   file_status?: 'available' | 'missing' | 'changed';
+  /** Cover of the look-alike stack this media is stacked under. */
+  stack_id?: string | null;
+  /** Active variants stacked under this media (0 unless it is a stack cover). */
+  stack_count?: number;
   filename: string;
   original_filename: string | null;
   media_type: MediaType;

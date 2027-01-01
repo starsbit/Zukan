@@ -39,6 +39,7 @@ from backend.app.routers import (
     batches,
     config,
     events,
+    lookalikes,
     media,
     notifications,
     storage,
@@ -403,6 +404,7 @@ v1_router = APIRouter(prefix="/api/v1")
 v1_router.include_router(auth.router)
 v1_router.include_router(users.router)
 v1_router.include_router(config.router)
+v1_router.include_router(lookalikes.router)
 v1_router.include_router(media.router)
 v1_router.include_router(tags.router)
 v1_router.include_router(albums.router)

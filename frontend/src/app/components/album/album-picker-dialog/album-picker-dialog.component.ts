@@ -40,7 +40,8 @@ export class AlbumPickerDialogComponent {
   private readonly albumStore = inject(AlbumStore);
   private readonly fb = inject(FormBuilder);
 
-  readonly albums = this.albumStore.items;
+  // Smart albums fill themselves from their saved search; media can't be added by hand.
+  readonly albums = computed(() => this.albumStore.items().filter((album) => !album.smart_query));
   readonly loading = computed(() => this.albumStore.loading() && this.albums().length === 0);
   readonly hasAlbums = computed(() => this.albums().length > 0);
 

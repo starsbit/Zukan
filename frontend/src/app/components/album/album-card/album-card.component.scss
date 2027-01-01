@@ -164,3 +164,13 @@
   font-weight: 600;
   letter-spacing: 0.04em;
 }
+
+.album-card__smart {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--mat-sys-secondary-container);
+  color: var(--mat-sys-on-secondary-container);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}

@@ -117,3 +117,65 @@ def test_prepare_ocr_variants_can_include_autocontrast(monkeypatch):
     variants = _prepare_ocr_variants(image)
 
     assert len(variants) == 2
+
+
+def _tesseract_data(words):
+    """words: (text, conf, line_num)"""
+    return {
+        "text": [w for w, _, _ in words],
+        "conf": [c for _, c, _ in words],
+        "block_num": [1 for _ in words],
+        "par_num": [1 for _ in words],
+        "line_num": [line for _, _, line in words],
+    }
+
+
+def test_confident_text_drops_line_art_noise(monkeypatch):
+    from backend.app.ml.ocr import _confident_text
+
+    monkeypatch.setattr(settings, "ocr_min_confidence", 70.0)
+    monkeypatch.setattr(settings, "ocr_min_chars", 6)
+    noise = _tesseract_data(
+        [("Ss", 95, 1), ("ZS", 91, 1), ("a", 96, 1), ("い", 92, 2), ("アノ", 88, 2), ("Vegas", 30, 3)]
+    )
+    assert _confident_text(noise) == ""
+
+
+def test_confident_text_keeps_real_japanese_and_english(monkeypatch):
+    from backend.app.ml.ocr import _confident_text
+
+    monkeypatch.setattr(settings, "ocr_min_confidence", 70.0)
+    monkeypatch.setattr(settings, "ocr_min_chars", 6)
+    data = _tesseract_data(
+        [
+            ("涼宮ハルヒ", 91, 1),
+            ("の", 85, 1),
+            ("憂鬱", 90, 1),
+            ("Special", 93, 2),
+            ("Interview", 88, 2),
+            ("x", 95, 2),
+            ("garbage", 20, 2),
+        ]
+    )
+    assert _confident_text(data) == "涼宮ハルヒの憂鬱\nSpecial Interview"
+
+
+def test_extract_text_sync_uses_word_boxes(monkeypatch, tmp_path):
+    source = tmp_path / "img.png"
+    Image.new("RGB", (40, 20), "white").save(source)
+    monkeypatch.setattr(settings, "ocr_min_confidence", 70.0)
+    monkeypatch.setattr(settings, "ocr_min_chars", 6)
+    monkeypatch.setattr(settings, "ocr_autocontrast_variant_enabled", False)
+
+    class _Fake:
+        class Output:
+            DICT = "dict"
+
+        @staticmethod
+        def image_to_data(image, lang, config, timeout, output_type):
+            assert output_type == "dict"
+            return _tesseract_data([("Hello", 95, 1), ("world", 90, 1), ("zz", 99, 2)])
+
+    ocr = TesseractOCR()
+    ocr._pytesseract = _Fake
+    assert ocr._extract_text_sync(str(source)) == "Hello world"

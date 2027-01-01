@@ -8,6 +8,7 @@ from sqlalchemy import (
     DateTime,
     Enum,
     Float,
+    ForeignKey,
     Index,
     Integer,
     String,
@@ -19,6 +20,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from backend.app.database import Base
 from backend.app.models.tags import MediaTag
 from backend.app.models.relations import MediaEntity, MediaExternalRef
+from backend.app.models.lookalikes import MediaLookalikeIgnore  # noqa: F401  (registers the table)
 
 
 class MediaType(str, enum.Enum):
@@ -136,7 +138,17 @@ class Media(Base):
         DateTime(timezone=True), nullable=True, index=True
     )
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
-    phash: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    phash: Mapped[str | None] = mapped_column(String(16), nullable=True, index=True)
+    # Look-alike stacks: a stacked variant points at the stack's cover and is
+    # hidden from browsing while the cover is active. Covers have no stack_id.
+    stack_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("media.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    # OCR pipeline revision that produced ocr_text (NULL = never run or legacy).
+    ocr_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
     tagging_model_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
     tagging_started_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True

@@ -18,6 +18,13 @@ _executor = ThreadPoolExecutor(max_workers=settings.ocr_executor_workers)
 _whitespace_re = re.compile(r"\s+")
 logger = logging.getLogger(__name__)
 
+# Bump when the OCR pipeline changes in a way that makes old results worth
+# redoing; the OCR refresh worker re-reads media with another version.
+OCR_VERSION = "2-confident-words"
+
+_CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff66-\uff9f\uac00-\ud7af]")
+_WORD_CORE_RE = re.compile(r"[^\w\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff66-\uff9f\uac00-\ud7af]+")
+
 
 class TesseractOCR:
     def __init__(self) -> None:
@@ -44,13 +51,14 @@ class TesseractOCR:
 
             best_text = ""
             for variant in variants:
-                raw_text = self._pytesseract.image_to_string(
+                data = self._pytesseract.image_to_data(
                     variant,
                     lang=settings.ocr_languages,
                     config=settings.ocr_tesseract_config,
                     timeout=settings.ocr_timeout_seconds,
+                    output_type=self._pytesseract.Output.DICT,
                 )
-                cleaned = _normalize_ocr_text(raw_text)
+                cleaned = _normalize_ocr_text(_confident_text(data))
                 if cleaned and len(cleaned) > len(best_text):
                     best_text = cleaned
 
@@ -79,6 +87,79 @@ class TesseractOCR:
             return _merge_ocr_chunks(extracted)
         finally:
             await run_storage_io(cleanup_sampled_frames, [frame for frame in frames if frame != source_path])
+
+
+def _word_core(word: str) -> str:
+    return _WORD_CORE_RE.sub("", word)
+
+
+def _is_meaningful_word(word: str) -> bool:
+    core = _word_core(word)
+    if not core:
+        return False
+    if _CJK_RE.search(core):
+        return True
+    if core.isdigit():
+        return len(core) >= 3
+    # Short Latin fragments (SS, NN, aX...) are almost always line-art noise.
+    return len(core) >= 3 and any(ch.isalpha() for ch in core)
+
+
+def _is_text_line(words: list[str]) -> bool:
+    # Real text lines carry at least one longer word; lines made only of lone
+    # kana or 2-letter hits are what Tesseract "reads" in hair and shading.
+    return any(len(_word_core(word)) >= 3 for word in words)
+
+
+def _join_words(words: list[str]) -> str:
+    out = ""
+    for word in words:
+        if out and not (_CJK_RE.match(word[0]) and _CJK_RE.match(out[-1])):
+            out += " "
+        out += word
+    return out
+
+
+def _int_at(values, index: int) -> int:
+    try:
+        return int(values[index])
+    except (IndexError, TypeError, ValueError):
+        return 0
+
+
+def _confident_text(data: dict) -> str:
+    """Rebuild OCR text from Tesseract word boxes, keeping only confident words.
+
+    Illustrations make Tesseract "read" hair strands and line art as random
+    letters at low confidence; dropping those words (and lines left with
+    nothing meaningful) removes most of that noise while real captions,
+    signs and speech bubbles stay.
+    """
+    min_confidence = float(settings.ocr_min_confidence)
+    lines: dict[tuple[int, int, int], list[str]] = {}
+    texts = data.get("text") or []
+    confidences = data.get("conf") or []
+    for index, raw_word in enumerate(texts):
+        word = (raw_word or "").strip()
+        if not word:
+            continue
+        try:
+            confidence = float(confidences[index])
+        except (IndexError, TypeError, ValueError):
+            continue
+        if confidence < min_confidence or not _is_meaningful_word(word):
+            continue
+        key = (
+            _int_at(data.get("block_num"), index),
+            _int_at(data.get("par_num"), index),
+            _int_at(data.get("line_num"), index),
+        )
+        lines.setdefault(key, []).append(word)
+    text_lines = [words for _, words in sorted(lines.items()) if _is_text_line(words)]
+    meaningful_chars = sum(len(_word_core(word)) for words in text_lines for word in words)
+    if meaningful_chars < max(1, int(settings.ocr_min_chars)):
+        return ""
+    return "\n".join(_join_words(words) for words in text_lines)
 
 
 def _normalize_ocr_text(text: str | None) -> str:

@@ -1,5 +1,5 @@
 import { BreakpointObserver } from '@angular/cdk/layout';
-import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, ElementRef, inject, signal, viewChild } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, ElementRef, inject, Injector, signal, viewChild } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormControl, ReactiveFormsModule } from '@angular/forms';
 import { MatAutocompleteModule, MatAutocompleteSelectedEvent, MatAutocompleteTrigger } from '@angular/material/autocomplete';
@@ -16,7 +16,18 @@ import { MediaClientService } from '../../../../services/web/media-client.servic
 import { NavbarSearchService, SearchChip } from '../../../../services/navbar-search.service';
 import { parseMediaUrl } from '../../../../services/media-navigator.service';
 import { debounceTime, distinctUntilChanged, forkJoin, of, switchMap } from 'rxjs';
-import { formatMetadataName } from '../../../../utils/media-display.utils';
+import {
+  formatMetadataName,
+  normalizeMetadataNameForSubmission,
+} from '../../../../utils/media-display.utils';
+import { MatSnackBar } from '@angular/material/snack-bar';
+import { MatTooltipModule } from '@angular/material/tooltip';
+import { AlbumsClientService } from '../../../../services/web/albums-client.service';
+import { SmartAlbumQuery } from '../../../../models/albums';
+import {
+  AlbumFormDialogComponent,
+  AlbumFormDialogValue,
+} from '../../../album/album-form-dialog/album-form-dialog.component';
 
 type SuggestionType = 'tag' | 'character' | 'series';
 
@@ -38,6 +49,7 @@ interface SearchSuggestion {
     MatFormFieldModule,
     MatIconModule,
     MatInputModule,
+    MatTooltipModule,
   ],
   templateUrl: './navbar-search.component.html',
   styleUrl: './navbar-search.component.scss',
@@ -55,6 +67,8 @@ export class NavbarSearchComponent {
   private readonly router = inject(Router);
   private readonly searchService = inject(NavbarSearchService);
   private readonly tagsClient = inject(TagsClientService);
+  private readonly injector = inject(Injector);
+  private readonly snackBar = inject(MatSnackBar, { optional: true });
 
   readonly autocompleteTrigger = viewChild(MatAutocompleteTrigger);
   readonly searchInput = viewChild<ElementRef<HTMLInputElement>>('searchInput');
@@ -66,6 +80,30 @@ export class NavbarSearchComponent {
     { nonNullable: true },
   );
   readonly activeAdvancedFilterCount = this.searchService.activeAdvancedFilterCount;
+  /** The applied search as GET /media/search parameters, ready to save as a smart album. */
+  readonly savableSearch = computed<SmartAlbumQuery | null>(() => {
+    if (typeof this.searchService.toQueryParams !== 'function') {
+      return null;
+    }
+    const applied = this.searchService.applied?.();
+    const params = applied ? this.searchService.toQueryParams(applied) : this.searchService.toQueryParams();
+    const query: SmartAlbumQuery = {};
+    for (const [key, raw] of Object.entries(params)) {
+      if (raw == null || (Array.isArray(raw) && raw.length === 0)) {
+        continue;
+      }
+      if (Array.isArray(raw)) {
+        query[key] =
+          key === 'tag' || key === 'exclude_tag'
+            ? raw.map((value) => normalizeMetadataNameForSubmission(value) || value.trim())
+            : raw.map((value) => value.trim());
+      } else {
+        query[key] = raw;
+      }
+    }
+    const filterKeys = Object.keys(query).filter((key) => key !== 'sort_by' && key !== 'sort_order');
+    return filterKeys.length > 0 ? query : null;
+  });
   readonly tagSuggestions = signal<SearchSuggestion[]>([]);
   readonly characterSuggestions = signal<SearchSuggestion[]>([]);
   readonly seriesSuggestions = signal<SearchSuggestion[]>([]);
@@ -297,6 +335,52 @@ export class NavbarSearchComponent {
     this.resetInput(false);
     this.clearSuggestions();
     this.autocompleteTrigger()?.closePanel();
+  }
+
+  saveAsSmartAlbum(): void {
+    const query = this.savableSearch();
+    if (!query) {
+      return;
+    }
+    const albumsClient = this.injector.get(AlbumsClientService);
+    const initialName = this.chips()
+      .map((chip) => formatMetadataName(chip.value))
+      .join(', ')
+      .slice(0, 120);
+    this.dialog
+      .open(AlbumFormDialogComponent, {
+        data: {
+          title: 'Save search as smart album',
+          confirmLabel: 'Create smart album',
+          initialName,
+          initialIsNsfw: query['nsfw'] === 'only',
+        },
+        maxWidth: '560px',
+        width: '100%',
+      })
+      .afterClosed()
+      .subscribe((value: AlbumFormDialogValue | undefined) => {
+        if (!value) {
+          return;
+        }
+        albumsClient
+          .create({ ...value, smart_query: query })
+          .subscribe({
+            next: (album) => {
+              const ref = this.snackBar?.open(
+                `Smart album "${album.name}" created with ${album.media_count} item${album.media_count === 1 ? '' : 's'}.`,
+                'Open',
+                { duration: 6000 },
+              );
+              ref?.onAction().subscribe(() => {
+                void this.router.navigate(['/album', album.id]);
+              });
+            },
+            error: () => {
+              this.snackBar?.open('Could not create the smart album.', 'Close', { duration: 5000 });
+            },
+          });
+      });
   }
 
   openFilters(): void {

@@ -16,6 +16,16 @@ from .albums import (
     AlbumPreviewMedia,
     AlbumRead,
     AlbumUpdate,
+    SmartAlbumQuery,
+)
+from .lookalikes import (
+    LookalikeGroup,
+    LookalikeGroupPage,
+    LookalikeIgnoreRequest,
+    LookalikeKeepRequest,
+    LookalikeKeepResult,
+    StackCreateRequest,
+    StackRead,
 )
 from .auth import (
     APIKeyCreateResponse,
@@ -139,6 +149,14 @@ __all__ = [
     "AdminTaggerStatus",
     "AdminTaggerUpdate",
     "AlbumCreate",
+    "SmartAlbumQuery",
+    "LookalikeGroup",
+    "LookalikeGroupPage",
+    "LookalikeIgnoreRequest",
+    "LookalikeKeepRequest",
+    "LookalikeKeepResult",
+    "StackCreateRequest",
+    "StackRead",
     "AlbumListResponse",
     "AlbumPreviewMedia",
     "AlbumRead",
