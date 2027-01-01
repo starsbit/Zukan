@@ -49,7 +49,7 @@ SMART_PREVIEW_COUNT = 4
 
 def smart_query_of(album: Album) -> SmartAlbumQuery | None:
     raw = getattr(album, "smart_query", None)
-    if not raw:
+    if not raw or not isinstance(raw, dict):
         return None
     return SmartAlbumQuery.model_validate(raw)
 

@@ -27,9 +27,9 @@ from backend.app.services.media.query import MediaQueryService
 BASE = "f0f0f0f0f0f0f0f0"
 
 
-def _flip(hex_value: str, bits: int) -> str:
+def _flip(hex_value: str, bits: int, start: int = 0) -> str:
     value = int(hex_value, 16)
-    for bit in range(bits):
+    for bit in range(start, start + bits):
         value ^= 1 << bit
     return f"{value:016x}"
 
@@ -60,7 +60,7 @@ async def test_groups_link_close_hashes_skip_trash_far_and_ignored(db_session, m
     viewer = await make_user()
     a = await make_media(phash=BASE)
     b = await make_media(phash=_flip(BASE, 2))
-    c = await make_media(phash=_flip(BASE, 4))
+    c = await make_media(phash=_flip(BASE, 4, start=60))  # 4 from a, 6 from b
     far = await make_media(phash="0f0f0f0f0f0f0f0f")
     await make_media(phash=BASE, deleted=True)
     await make_media(phash=None)
