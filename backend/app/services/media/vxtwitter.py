@@ -11,6 +11,10 @@ from backend.app.errors.error import AppError
 from backend.app.errors.upload import vxtwitter_resolve_failed
 from backend.app.services.media.url_fetch import fetch_url_as_bytes
 
+# api.vxtwitter.com sits behind Cloudflare, which answers 403 to browser-looking user agents
+# that cannot run its JS challenge (Zukan's default Chrome UA); a plain client UA gets the JSON.
+_VXTWITTER_USER_AGENT = "Zukan (+https://github.com/starsbit/Zukan)"
+
 
 def twitter_status_path(url: str) -> str | None:
     parsed = urlsplit(url)
@@ -30,7 +34,8 @@ async def resolve_via_vxtwitter(status_path: str) -> list[str]:
     endpoint = settings.vxtwitter_api_url.rstrip("/") + status_path
     try:
         content, _ = await fetch_url_as_bytes(
-            endpoint, max_size_bytes=2 * 1024**2, trusted=True
+            endpoint, max_size_bytes=2 * 1024**2, trusted=True,
+            user_agent=_VXTWITTER_USER_AGENT,
         )
         body = json.loads(content)
     except AppError as exc:

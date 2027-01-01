@@ -67,6 +67,8 @@ async def test_sensitive_gif_import(workflow, user, fake_db):
     assert media.mime_type == "video/mp4"
     assert media.original_filename == "HZkmpmzbgAAHlUe.mp4"
     assert str(workflow._replace_external_refs.await_args.args[1][0].url) == POST
+    # Cloudflare in front of vxtwitter blocks browser-looking user agents
+    assert "Mozilla" not in http.calls[1].request.headers["User-Agent"]
 
 
 @pytest.mark.asyncio
