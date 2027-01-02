@@ -420,3 +420,13 @@ def test_manager_records_startup_load_failure():
 
     assert manager.status == "failed"
     assert manager.can_switch is False
+
+
+def test_wd_preprocess_composites_transparency_on_white():
+    tagger = WDTagger()
+    tagger._input_size = 8
+
+    for mode, color in (("RGBA", (0, 0, 0, 0)), ("LA", (0, 0))):
+        assert tagger._preprocess(Image.new(mode, (8, 8), color=color)).min() == 255.0
+    opaque = tagger._preprocess(Image.new("RGBA", (8, 8), color=(10, 20, 30, 255)))
+    assert opaque[0, 4, 4].tolist() == [30.0, 20.0, 10.0]

@@ -555,7 +555,9 @@ class MediaUploadWorkflow:
         normalized_tags: list[str],
     ) -> None:
         if normalized_tags:
-            await self._tags_repo.set_media_tag_links(media, build_tag_payloads(normalized_tags))
+            await self._tags_repo.set_media_tag_links(
+                media, build_tag_payloads(normalized_tags), source="manual"
+            )
         media.is_nsfw = tag_names_mark_nsfw(normalized_tags)
         media.is_sensitive = tag_names_mark_sensitive(normalized_tags)
 
@@ -774,7 +776,7 @@ class MediaUploadWorkflow:
         await self._db.flush()
         if normalized_tags:
             await self._tags_repo.set_media_tag_links(
-                media, build_tag_payloads(normalized_tags)
+                media, build_tag_payloads(normalized_tags), source="manual"
             )
             media.is_nsfw = tag_names_mark_nsfw(normalized_tags)
             media.is_sensitive = tag_names_mark_sensitive(normalized_tags)

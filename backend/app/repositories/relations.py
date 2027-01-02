@@ -515,33 +515,38 @@ class OwnedEntityRepository:
         if not entity_ids:
             return
 
-        active_counts = (
+        # A name only used by media in the trash is kept, with their number, so
+        # it is still there when they are restored.
+        active_count = func.count(MediaEntity.media_id.distinct()).filter(
+            Media.deleted_at.is_(None)
+        )
+        link_counts = (
             select(
                 MediaEntity.entity_id.label("entity_id"),
-                func.count(MediaEntity.media_id.distinct()).label("media_count"),
+                func.coalesce(
+                    func.nullif(active_count, 0),
+                    func.count(MediaEntity.media_id.distinct()),
+                ).label("media_count"),
             )
             .join(Media, Media.id == MediaEntity.media_id)
-            .where(
-                MediaEntity.entity_id.in_(entity_ids),
-                Media.deleted_at.is_(None),
-            )
+            .where(MediaEntity.entity_id.in_(entity_ids))
             .group_by(MediaEntity.entity_id)
             .subquery()
         )
-        active_entity_ids = select(active_counts.c.entity_id)
+        linked_entity_ids = select(link_counts.c.entity_id)
 
         await self.db.execute(
             delete(OwnedEntity)
             .where(
                 OwnedEntity.id.in_(entity_ids),
-                OwnedEntity.id.not_in(active_entity_ids),
+                OwnedEntity.id.not_in(linked_entity_ids),
             )
             .execution_options(synchronize_session=False)
         )
         await self.db.execute(
             update(OwnedEntity)
-            .where(OwnedEntity.id == active_counts.c.entity_id)
-            .values(media_count=active_counts.c.media_count)
+            .where(OwnedEntity.id == link_counts.c.entity_id)
+            .values(media_count=link_counts.c.media_count)
             .execution_options(synchronize_session=False)
         )
 

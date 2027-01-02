@@ -73,7 +73,10 @@ describe('DuplicatesComponent', () => {
         { provide: MediaNavigator, useValue: { open: vi.fn() } },
       ],
     });
-    TestBed.overrideComponent(DuplicatesComponent, { set: { template: '' } });
+    TestBed.overrideComponent(DuplicatesComponent, {
+      // Child components import MatSnackBarModule, which would win over the TestBed provider.
+      set: { template: '', providers: [{ provide: MatSnackBar, useValue: snackBar }] },
+    });
     return TestBed.createComponent(DuplicatesComponent).componentInstance;
   }
 
@@ -128,5 +131,35 @@ describe('DuplicatesComponent', () => {
     component.toggleKeep(group, group.items[2]);
     component.keepSelected(group);
     expect(client.keepLookalikes).not.toHaveBeenCalled();
+  });
+
+  it('keeps "load more" available after groups were resolved', () => {
+    // Like the backend: a resolved group is gone from the next response.
+    let left = Array.from({ length: 30 }, (_, i) => ({
+      key: `g${i}`,
+      items: [media(`g${i}a`), media(`g${i}b`)],
+      suggested_keep_id: `g${i}a`,
+      same_dimensions: true,
+      max_distance: 0,
+    }));
+    client.getLookalikes.mockImplementation((offset: number, limit: number) =>
+      of({ ...page(), total_groups: left.length, offset, groups: left.slice(offset, offset + limit) }),
+    );
+    client.keepLookalikes.mockImplementation((keep: string[]) => {
+      left = left.filter((group) => group.items[0].id !== keep[0]);
+      return of({ kept_id: keep[0], trashed: 1, albums_merged: 0, sources_merged: 0, favorite_merged: false });
+    });
+
+    const component = create();
+    for (let i = 0; i < 8; i++) {
+      component.keepSelected(component.groups()[0]);
+    }
+    component.load();
+    expect(component.hasMore()).toBe(true);
+
+    while (component.hasMore()) {
+      component.load();
+    }
+    expect(component.groups().map((group) => group.key)).toEqual(left.map((group) => group.key));
   });
 });

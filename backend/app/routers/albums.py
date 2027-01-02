@@ -19,6 +19,7 @@ from backend.app.schemas import (
     error_responses,
 )
 from backend.app.services.albums import AlbumService
+from backend.app.utils.http_headers import attachment_disposition
 from backend.app.utils.storage import iter_zip_media
 from backend.app.services.media.download_metadata import build_download_metadata
 
@@ -190,5 +191,5 @@ async def download_album(
     return StreamingResponse(
         content=iter_zip_media(rows, metadata=await build_download_metadata(db, rows)),
         media_type="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="{safe_name}.zip"'},
+        headers={"Content-Disposition": attachment_disposition(f"{safe_name}.zip")},
     )

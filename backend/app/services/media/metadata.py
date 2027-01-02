@@ -71,7 +71,7 @@ class MediaMetadataService:
         if "tags" in payload.model_fields_set and payload.tags is not None:
             normalized_tags = normalize_manual_tags(payload.tags)
             await TagRepository(self._db).set_media_tag_links(
-                media, build_tag_payloads(normalized_tags)
+                media, build_tag_payloads(normalized_tags), source="manual"
             )
             media.is_nsfw = tag_names_mark_nsfw(normalized_tags)
             media.is_sensitive = tag_names_mark_sensitive(normalized_tags)

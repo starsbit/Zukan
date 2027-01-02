@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { MatDialog } from '@angular/material/dialog';
 import { of } from 'rxjs';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MediaType, ProcessingStatus, TaggingStatus } from '../../models/media';
 import { GalleryStore } from '../../services/gallery.store';
 import { MediaService } from '../../services/media.service';
@@ -9,6 +9,10 @@ import { MediaClientService } from '../../services/web/media-client.service';
 import { TodayStoriesRailComponent } from './today-stories-rail.component';
 
 describe('TodayStoriesRailComponent', () => {
+  // "N years ago" is counted from today; only the date is pinned, timers stay real.
+  beforeEach(() => void vi.setSystemTime(new Date('2026-04-02T12:00:00Z')));
+  afterEach(() => void vi.useRealTimers());
+
   it('renders one card per years-ago group and opens the matching group', async () => {
     const dialog = { open: vi.fn((..._args: unknown[]) => ({ afterClosed: () => of(undefined) })) };
     const mediaClient = {

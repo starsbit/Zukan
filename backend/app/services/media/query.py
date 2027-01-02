@@ -2,7 +2,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 from typing import Any
-from sqlalchemy import Select, desc, extract, func, select
+from sqlalchemy import Select, desc, extract, false, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer, selectinload
 from backend.app.errors.albums import album_not_found
@@ -10,7 +10,7 @@ from backend.app.errors.error import AppError
 from backend.app.errors.media import media_not_found
 from backend.app.models.albums import Album, AlbumMedia
 from backend.app.models.auth import User
-from backend.app.models.media import Media, MediaTag
+from backend.app.models.media import Media, MediaTag, TaggingStatus
 from backend.app.models.tags import Tag
 from backend.app.models.media_interactions import UserFavorite
 from backend.app.models.processing import (
@@ -374,6 +374,8 @@ class MediaQueryService:
     async def smart_query_stmt(self, user: User, query: Any) -> Select[tuple[Media]]:
         """Select active media matching a smart album's saved search (SmartAlbumQuery)."""
         stmt = self._build_base_list_stmt()
+        if not query.is_runnable():
+            return stmt.where(false())
         stmt = await self._apply_common_filters(
             stmt,
             user=user,
@@ -650,7 +652,9 @@ class MediaQueryService:
     ) -> Select[tuple[Media]]:
         status_values = [value for value in parse_csv_values(status_filter) if value != "any"]
         if status_values:
-            stmt = stmt.where(Media.tagging_status.in_(status_values))
+            # Unknown values match nothing; the database enum would reject them.
+            known = [value for value in status_values if value in set(TaggingStatus)]
+            stmt = stmt.where(Media.tagging_status.in_(known))
         return stmt
 
     def _apply_favorited_filter(
@@ -658,6 +662,12 @@ class MediaQueryService:
     ) -> Select[tuple[Media]]:
         if favorited is True:
             stmt = stmt.join(UserFavorite, UserFavorite.media_id == Media.id)
+        elif favorited is False:
+            stmt = stmt.where(
+                ~select(UserFavorite.media_id)
+                .where(UserFavorite.media_id == Media.id)
+                .exists()
+            )
         return stmt
 
     async def _count_total(self, stmt: Select[tuple[Media]], include_total: bool) -> int | None:

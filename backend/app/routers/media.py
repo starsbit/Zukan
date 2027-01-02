@@ -24,6 +24,7 @@ from backend.app.routers.media_assets import (
 )
 from backend.app.errors.error import AppError
 from backend.app.models.auth import User
+from backend.app.models.media import MediaType
 from backend.app.models.relations import MediaEntityType
 from backend.app.schemas import (
     AUTHENTICATED_ERROR_RESPONSES,
@@ -400,7 +401,7 @@ async def search_media(
         description="If true, return only media favorited by the current user.",
     ),
     media_type: Annotated[
-        list[str] | None,
+        list[MediaType] | None,
         Query(
             description="Media type filter. Repeat for multiple: ?media_type=image&media_type=gif"
         ),
@@ -496,7 +497,7 @@ async def get_media_timeline(
         ),
     ] = None,
     favorited: bool | None = Query(default=None),
-    media_type: Annotated[list[str] | None, Query()] = None,
+    media_type: Annotated[list[MediaType] | None, Query()] = None,
     ocr_text: str | None = Query(default=None),
     user: User = Depends(current_user),
     db: AsyncSession = Depends(get_db),

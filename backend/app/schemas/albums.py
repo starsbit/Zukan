@@ -1,8 +1,10 @@
+from __future__ import annotations
+
 import uuid
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field, field_validator
 
 from backend.app.models.media import MediaType
 from backend.app.schemas.media import MediaMetadataFilter
@@ -65,15 +67,32 @@ class SmartAlbumQuery(BaseModel):
             **{name: getattr(self, name) for name in MediaMetadataFilter.model_fields}
         )
 
+    def check(self) -> SmartAlbumQuery:
+        """Raise ValueError when the search could not be run."""
+        self.metadata_filter()
+        return self
+
+    def is_runnable(self) -> bool:
+        try:
+            self.check()
+        except ValueError:
+            return False
+        return True
+
     def stored(self) -> dict[str, Any]:
         return self.model_dump(mode="json", exclude_defaults=True)
+
+
+# Checked when it is saved, not when it is read back: an album saved with a
+# broken search before this check existed has to stay listable and editable.
+SavedSearch = Annotated[SmartAlbumQuery, AfterValidator(SmartAlbumQuery.check)]
 
 
 class AlbumCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     description: str | None = None
     is_nsfw: bool = False
-    smart_query: SmartAlbumQuery | None = Field(
+    smart_query: SavedSearch | None = Field(
         default=None,
         description="Makes this a smart album: it always shows whatever matches this saved search.",
     )
@@ -93,7 +112,7 @@ class AlbumUpdate(BaseModel):
     description: str | None = None
     cover_media_id: uuid.UUID | None = None
     is_nsfw: bool | None = None
-    smart_query: SmartAlbumQuery | None = Field(
+    smart_query: SavedSearch | None = Field(
         default=None,
         description="Replace the saved search of a smart album; null turns it back into a normal album.",
     )

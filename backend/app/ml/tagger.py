@@ -14,6 +14,7 @@ from huggingface_hub.errors import EntryNotFoundError
 from PIL import Image
 
 from backend.app.config import settings
+from backend.app.utils.image_alpha import flatten_onto_white
 from backend.app.utils.tagging import (
     NSFW_RATING_TAGS,
     TagPrediction,
@@ -140,6 +141,7 @@ class WDTagger(_OnnxTagger):
         )
 
     def _preprocess(self, image: Image.Image) -> np.ndarray:
+        image = flatten_onto_white(image)
         if image.mode != "RGB":
             image = image.convert("RGB")
         max_dim = max(image.size)
