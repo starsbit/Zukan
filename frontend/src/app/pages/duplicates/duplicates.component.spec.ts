@@ -73,7 +73,10 @@ describe('DuplicatesComponent', () => {
         { provide: MediaNavigator, useValue: { open: vi.fn() } },
       ],
     });
-    TestBed.overrideComponent(DuplicatesComponent, { set: { template: '' } });
+    TestBed.overrideComponent(DuplicatesComponent, {
+      // Child components import MatSnackBarModule, which would win over the TestBed provider.
+      set: { template: '', providers: [{ provide: MatSnackBar, useValue: snackBar }] },
+    });
     return TestBed.createComponent(DuplicatesComponent).componentInstance;
   }
 
