@@ -181,7 +181,14 @@ class TagRepository:
         *,
         source: str = "auto",
         model_version: str | None = None,
-    ) -> None:
+        preserve_manual: bool = True,
+    ) -> list[str]:
+        """Make ``tag_payloads`` the tags of ``media``; new links get ``source``.
+
+        An "auto" write (the tagger) leaves manual tags alone unless
+        ``preserve_manual`` is off. Returns the names it left alone.
+        """
+        preserved: list[str] = []
         touched_tag_ids: set[int] = set()
         desired_payloads: list[tuple[str, int, float]] = []
         desired_by_name: dict[str, tuple[int, float]] = {}
@@ -195,8 +202,10 @@ class TagRepository:
         for name, media_tag in existing_by_name.items():
             if (
                 source == "auto"
+                and preserve_manual
                 and getattr(media_tag.source, "value", media_tag.source) == "manual"
             ):
+                preserved.append(name)
                 continue
             if name in desired_by_name:
                 desired_category, desired_confidence = desired_by_name[name]
@@ -276,8 +285,16 @@ class TagRepository:
             )
         await self.db.flush()
         await self.recount_tag_ids(touched_tag_ids)
+        return preserved
 
     async def recount_tag_ids(self, tag_ids: set[int]) -> None:
+        """Store how many media carry each tag and drop tags nothing uses.
+
+        Media in the trash count too, as they do in the media_tags triggers and
+        the startup repair: the delete trigger removes a tag together with its
+        links once the stored count reaches zero, and trashed media would come
+        back without it. Listings count active media on their own.
+        """
         if not tag_ids:
             return
 
@@ -287,13 +304,9 @@ class TagRepository:
                 await self.db.execute(
                     select(
                         MediaTag.tag_id.label("tag_id"),
-                        func.count(func.distinct(Media.id)).label("media_count"),
+                        func.count(MediaTag.media_id).label("media_count"),
                     )
-                    .join(Media, Media.id == MediaTag.media_id)
-                    .where(
-                        MediaTag.tag_id.in_(tag_ids),
-                        Media.deleted_at.is_(None),
-                    )
+                    .where(MediaTag.tag_id.in_(tag_ids))
                     .group_by(MediaTag.tag_id)
                 )
             ).all()

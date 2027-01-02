@@ -100,7 +100,7 @@ async def test_merge_tag_updates_only_accessible_media_and_deduplicates(fake_db,
     assert result.matched_media == 1
     assert result.updated_media == 1
     assert result.deleted_source is True
-    repo.set_media_tag_links.assert_awaited_once_with(media, [('new', 1, 0.8)])
+    repo.set_media_tag_links.assert_awaited_once_with(media, [('new', 1, 0.8)], source='auto', preserve_manual=False)
 
 @pytest.mark.asyncio
 async def test_rename_tag_updates_name_in_place(fake_db, user):

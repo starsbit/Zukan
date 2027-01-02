@@ -212,7 +212,22 @@ class RelationService:
             entity_type=entity_type, name=normalized_target
         )
         if target_entity.id == source_entity.id:
-            return TagManagementResult(matched_media=0, updated_media=0)
+            # Same name in another spelling ("saber" -> "Saber"): nothing to
+            # merge, but the media still carry the old spelling.
+            media_ids = {
+                media.id
+                for media in await self._media_rows_for_owned_entity(
+                    user, owned_entity_id=source_entity.id
+                )
+            }
+            for link in await MediaEntityRepository(self._db).get_entities_for_owned_entity(
+                source_entity.id, media_ids=media_ids
+            ):
+                link.name = target_entity.name
+            await self._db.commit()
+            return TagManagementResult(
+                matched_media=len(media_ids), updated_media=len(media_ids)
+            )
         source_media_rows = await self._media_rows_for_owned_entity(
             user, owned_entity_id=source_entity.id
         )

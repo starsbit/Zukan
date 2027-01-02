@@ -46,6 +46,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_DISTANCE = 4
 MAX_DISTANCE_LIMIT = 10
+IGNORE_INSERT_CHUNK = 5000
 
 
 class _UnionFind:
@@ -348,9 +349,12 @@ class LookalikeService:
         pairs = [
             {"media_a_id": a, "media_b_id": b} for a, b in combinations(ids, 2)
         ]
-        if pairs:
+        # A group of a few hundred has more pairs than one statement can bind.
+        for start in range(0, len(pairs), IGNORE_INSERT_CHUNK):
             await self._db.execute(
-                pg_insert(MediaLookalikeIgnore).values(pairs).on_conflict_do_nothing()
+                pg_insert(MediaLookalikeIgnore)
+                .values(pairs[start : start + IGNORE_INSERT_CHUNK])
+                .on_conflict_do_nothing()
             )
         await self._db.commit()
         return len(pairs)
@@ -405,7 +409,8 @@ class LookalikeService:
             .scalars()
             .all()
         )
-        rows = [cover, *members]
+        # A cover in the trash no longer fronts the stack; only show it when asked for.
+        rows = [cover, *members] if cover.deleted_at is None or cover is media else members
         ids = [row.id for row in rows]
         favorites = await UserFavoriteRepository(self._db).get_favorited_ids(ids)
         stack_counts = await self._query.get_stack_counts([cover_id])

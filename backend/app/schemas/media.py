@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import MAXYEAR, MINYEAR, datetime, timezone
 from enum import Enum
 from pydantic import BaseModel, Field, model_validator
 from backend.app.models.media import MediaType, ProcessingStatus, TaggingStatus
@@ -29,6 +29,10 @@ class MediaMetadataUpdate(BaseModel):
     )
 
 
+def _as_utc(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
 class MediaMetadataFilter(BaseModel):
     captured_year: int | None = Field(default=None, description="Filter media by the captured year metadata.")
     captured_month: int | None = Field(default=None, ge=1, le=12, description="Filter media by captured month metadata.")
@@ -51,19 +55,29 @@ class MediaMetadataFilter(BaseModel):
 
     @model_validator(mode="after")
     def validate_date_filters(self):
+        for name, last_year in (
+            # These two also need the first day of the following year.
+            ("captured_year", MAXYEAR - 1),
+            ("uploaded_year", MAXYEAR - 1),
+            ("captured_before_year", MAXYEAR),
+            ("uploaded_before_year", MAXYEAR),
+        ):
+            year = getattr(self, name)
+            if year is not None and not MINYEAR <= year <= last_year:
+                raise ValueError(f"{name} is out of range")
         if self.captured_month is not None and self.captured_day is not None:
             try:
-                datetime(2000, self.captured_month, self.captured_day)
+                datetime(self.captured_year or 2000, self.captured_month, self.captured_day)
             except ValueError as exc:
                 raise ValueError("Invalid captured month/day combination") from exc
-        if self.captured_after is not None and self.captured_before is not None and self.captured_after > self.captured_before:
+        if self.captured_after is not None and self.captured_before is not None and _as_utc(self.captured_after) > _as_utc(self.captured_before):
             raise ValueError("captured_after must be before or equal to captured_before")
         if self.uploaded_month is not None and self.uploaded_day is not None:
             try:
-                datetime(2000, self.uploaded_month, self.uploaded_day)
+                datetime(self.uploaded_year or 2000, self.uploaded_month, self.uploaded_day)
             except ValueError as exc:
                 raise ValueError("Invalid uploaded month/day combination") from exc
-        if self.uploaded_after is not None and self.uploaded_before is not None and self.uploaded_after > self.uploaded_before:
+        if self.uploaded_after is not None and self.uploaded_before is not None and _as_utc(self.uploaded_after) > _as_utc(self.uploaded_before):
             raise ValueError("uploaded_after must be before or equal to uploaded_before")
         return self
 

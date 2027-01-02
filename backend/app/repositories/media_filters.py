@@ -196,23 +196,25 @@ def _tag_name_conditions(tags: list[str]) -> list:
         normalized = normalize_metadata_search(cleaned)
         if normalized:
             conditions.append(or_(Tag.name == cleaned, Tag.normalized_name == normalized))
+        elif cleaned:
+            conditions.append(_same_name(Tag.name, cleaned))
     return conditions
 
 
+def _same_name(column, name: str):
+    """Match a name that normalizes to nothing ("初音ミク", "^_^") by its own spelling."""
+    return or_(column == name, func.lower(column) == func.lower(name))
+
+
 def _apply_entity_name_filter(stmt, entity_type: MediaEntityType, names: list[str] | None, mode: TagFilterMode):
-    normalized_queries = [
-        normalized
-        for normalized in (
-            normalize_character_name_search(name)
-            for name in (names or [])
-            if name is not None
-        )
-        if normalized
-    ]
-    if not normalized_queries:
+    queries = [name.strip() for name in (names or []) if name is not None and name.strip()]
+    if not queries:
         return stmt
 
-    def matches_query(query: str):
+    def matches_query(name: str):
+        query = normalize_character_name_search(name)
+        if not query:
+            return _same_name(MediaEntity.name, name)
         return or_(
             MediaEntity.normalized_name == query,
             *[
@@ -224,11 +226,11 @@ def _apply_entity_name_filter(stmt, entity_type: MediaEntityType, names: list[st
     if mode == TagFilterMode.OR:
         subq = select(MediaEntity.media_id).where(
             MediaEntity.entity_type == entity_type,
-            or_(*[matches_query(query) for query in normalized_queries]),
+            or_(*[matches_query(query) for query in queries]),
         )
         return stmt.where(Media.id.in_(subq))
 
-    for query in normalized_queries:
+    for query in queries:
         subq = select(MediaEntity.media_id).where(
             MediaEntity.entity_type == entity_type,
             matches_query(query),

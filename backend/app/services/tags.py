@@ -15,7 +15,7 @@ from backend.app.errors.tags import tag_not_found, tagging_job_already_queued
 from backend.app.models.auth import User
 from backend.app.models.media import Media, MediaTag
 from backend.app.models.relations import MediaEntityType
-from backend.app.models.tags import Tag
+from backend.app.models.tags import MediaTagSource, Tag
 from backend.app.repositories.media import MediaRepository
 from backend.app.repositories.relations import MediaEntityRepository
 from backend.app.repositories.tags import TagRepository
@@ -136,7 +136,9 @@ class TagService:
             ]
             if len(next_payloads) == len(media.media_tags):
                 continue
-            await tags_repo.set_media_tag_links(media, next_payloads)
+            await tags_repo.set_media_tag_links(
+                media, next_payloads, preserve_manual=False
+            )
             remaining_names = [name for name, _, _ in next_payloads]
             media.is_nsfw = tag_names_mark_nsfw(remaining_names)
             media.is_sensitive = tag_names_mark_sensitive(remaining_names)
@@ -222,7 +224,16 @@ class TagService:
             )
             if next_payloads is None:
                 continue
-            await tags_repo.set_media_tag_links(media, next_payloads)
+            links = {media_tag.tag_id: media_tag for media_tag in media.media_tags}
+            source_is_manual = links[source_tag.id].source == MediaTagSource.manual
+            if source_is_manual and target_tag.id in links:
+                links[target_tag.id].source = MediaTagSource.manual
+            await tags_repo.set_media_tag_links(
+                media,
+                next_payloads,
+                source="manual" if source_is_manual else "auto",
+                preserve_manual=False,
+            )
             remaining_names = [name for name, _, _ in next_payloads]
             media.is_nsfw = tag_names_mark_nsfw(remaining_names)
             media.is_sensitive = tag_names_mark_sensitive(remaining_names)
@@ -375,8 +386,8 @@ class TagService:
         tag_payloads = [
             (p.name, p.category, p.confidence) for p in filtered_predictions
         ]
-        await TagRepository(self._db).set_media_tag_links(media, tag_payloads)
-        filtered_tag_names = [p.name for p in filtered_predictions]
+        manual_tag_names = await TagRepository(self._db).set_media_tag_links(media, tag_payloads)
+        filtered_tag_names = [p.name for p in filtered_predictions] + list(manual_tag_names)
         media.is_nsfw = tagging_result.is_nsfw or tag_names_mark_nsfw(
             filtered_tag_names
         )

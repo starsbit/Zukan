@@ -179,3 +179,39 @@ def test_extract_text_sync_uses_word_boxes(monkeypatch, tmp_path):
     ocr = TesseractOCR()
     ocr._pytesseract = _Fake
     assert ocr._extract_text_sync(str(source)) == "Hello world"
+
+
+def test_confident_text_keeps_japanese_split_into_short_words(monkeypatch):
+    from backend.app.ml.ocr import _confident_text
+
+    monkeypatch.setattr(settings, "ocr_min_confidence", 70.0)
+    monkeypatch.setattr(settings, "ocr_min_chars", 6)
+    # What Tesseract really returns for this sentence.
+    words = ["今日", "は", "いい", "天気", "で", "すね"]
+    assert _confident_text(_tesseract_data([(w, 91, 1) for w in words])) == "今日はいい天気ですね"
+    # Three stray kana on a line are still line art, however many lines there are.
+    noise = [(w, 92, line) for line in range(1, 6) for w in ("い", "アノ")]
+    assert _confident_text(_tesseract_data(noise)) == ""
+
+
+def test_ocr_variants_show_dark_text_on_transparent_canvas(monkeypatch):
+    monkeypatch.setattr(settings, "ocr_autocontrast_variant_enabled", False)
+    monkeypatch.setattr(settings, "ocr_max_image_dimension", 1000)
+    image = Image.new("RGBA", (40, 20), (0, 0, 0, 0))
+    image.paste((0, 0, 0, 255), (10, 5, 20, 15))
+    on_white, as_stored = _prepare_ocr_variants(image)
+    assert on_white.getextrema() == (0, 255)
+    assert as_stored.getextrema() == (0, 0)
+    assert len(_prepare_ocr_variants(Image.new("RGBA", (40, 20), "white"))) == 1
+    assert len(_prepare_ocr_variants(Image.new("RGB", (40, 20), "white"))) == 1
+
+
+def test_ocr_variants_follow_exif_rotation(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "ocr_autocontrast_variant_enabled", False)
+    monkeypatch.setattr(settings, "ocr_max_image_dimension", 1000)
+    source = Image.new("RGB", (40, 20), "white")
+    exif = source.getexif()
+    exif[0x0112] = 6
+    source.save(tmp_path / "phone.jpg", exif=exif)
+    with Image.open(tmp_path / "phone.jpg") as image:
+        assert [variant.size for variant in _prepare_ocr_variants(image)] == [(20, 40)]

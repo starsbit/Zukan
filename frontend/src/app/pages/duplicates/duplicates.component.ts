@@ -68,9 +68,8 @@ export class DuplicatesComponent {
       .subscribe({
         next: (page) => {
           const groups = reset ? page.groups : [...this.groups(), ...page.groups];
-          if (reset) {
-            this.resolved.set(0);
-          }
+          // The fresh total already leaves out the groups resolved so far.
+          this.resolved.set(0);
           this.groups.set(groups);
           this.totalGroups.set(page.total_groups);
           this.totalItems.set(page.total_items);

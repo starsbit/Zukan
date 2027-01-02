@@ -13,6 +13,7 @@ from PIL import Image, ImageOps
 from backend.app.config import settings
 from backend.app.models.media import MediaType
 from backend.app.utils.frame_sampling import cleanup_sampled_frames, sample_media_frames
+from backend.app.utils.image_alpha import flatten_onto_white, has_transparency
 
 _executor = ThreadPoolExecutor(max_workers=settings.ocr_executor_workers)
 _whitespace_re = re.compile(r"\s+")
@@ -20,10 +21,14 @@ logger = logging.getLogger(__name__)
 
 # Bump when the OCR pipeline changes in a way that makes old results worth
 # redoing; the OCR refresh worker re-reads media with another version.
-OCR_VERSION = "2-confident-words"
+OCR_VERSION = "3-cjk-lines"
 
 _CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff66-\uff9f\uac00-\ud7af]")
 _WORD_CORE_RE = re.compile(r"[^\w\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff66-\uff9f\uac00-\ud7af]+")
+
+# Tesseract splits Japanese into words of one or two characters, so a line of
+# it is recognised by how many CJK characters it holds rather than by a long word.
+_MIN_CJK_LINE_CHARS = 4
 
 
 class TesseractOCR:
@@ -108,7 +113,9 @@ def _is_meaningful_word(word: str) -> bool:
 def _is_text_line(words: list[str]) -> bool:
     # Real text lines carry at least one longer word; lines made only of lone
     # kana or 2-letter hits are what Tesseract "reads" in hair and shading.
-    return any(len(_word_core(word)) >= 3 for word in words)
+    if any(len(_word_core(word)) >= 3 for word in words):
+        return True
+    return sum(len(_CJK_RE.findall(word)) for word in words) >= _MIN_CJK_LINE_CHARS
 
 
 def _join_words(words: list[str]) -> str:
@@ -185,19 +192,26 @@ def _merge_ocr_chunks(chunks: list[str]) -> str | None:
 
 
 def _prepare_ocr_variants(image: Image.Image) -> list[Image.Image]:
-    grayscale = image.convert("L")
-    max_dimension = max(1, settings.ocr_max_image_dimension)
-    width, height = grayscale.size
-    if max(width, height) > max_dimension:
-        scale = max_dimension / max(width, height)
-        grayscale = grayscale.resize(
-            (max(1, round(width * scale)), max(1, round(height * scale))),
-            Image.Resampling.LANCZOS,
-        )
+    image = ImageOps.exif_transpose(image)
+    sources = [image.convert("L")]
+    if has_transparency(image):
+        # Dark text on a transparent canvas only shows up on white, light text
+        # only on the (usually black) hidden pixels, so read both.
+        sources.insert(0, flatten_onto_white(image).convert("L"))
 
-    variants = [grayscale]
-    if settings.ocr_autocontrast_variant_enabled:
-        variants.append(ImageOps.autocontrast(grayscale))
+    variants: list[Image.Image] = []
+    max_dimension = max(1, settings.ocr_max_image_dimension)
+    for grayscale in sources:
+        width, height = grayscale.size
+        if max(width, height) > max_dimension:
+            scale = max_dimension / max(width, height)
+            grayscale = grayscale.resize(
+                (max(1, round(width * scale)), max(1, round(height * scale))),
+                Image.Resampling.LANCZOS,
+            )
+        variants.append(grayscale)
+        if settings.ocr_autocontrast_variant_enabled:
+            variants.append(ImageOps.autocontrast(grayscale))
     return variants
 
 
